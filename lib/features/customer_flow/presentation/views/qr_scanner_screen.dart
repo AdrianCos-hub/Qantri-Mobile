@@ -11,99 +11,187 @@ class QrScannerScreen extends StatefulWidget {
 }
 
 class _QrScannerScreenState extends State<QrScannerScreen> {
-  final MobileScannerController _controller = MobileScannerController();
-  bool _hasDetected = false;
+  final TextEditingController _manualCtrl = TextEditingController();
+  late final MobileScannerController _scannerCtrl;
+  bool _navigated = false;
+  bool _torchOn = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scannerCtrl = MobileScannerController(
+      detectionSpeed: DetectionSpeed.noDuplicates,
+      formats: const [BarcodeFormat.qrCode],
+    );
+  }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _manualCtrl.dispose();
+    _scannerCtrl.dispose();
     super.dispose();
   }
 
-  void _onDetect(BarcodeCapture capture) {
-    if (_hasDetected) return;
+  void _resolveAndOpenSlug(String rawValue) {
+    if (_navigated) return;
+    var slug = rawValue.trim();
+    if (slug.isEmpty) return;
 
-    for (final barcode in capture.barcodes) {
-      final rawValue = barcode.rawValue;
-      if (rawValue == null || rawValue.isEmpty) continue;
-
-      _hasDetected = true;
-
-      // Cek apakah barcode berupa URL deep link toko (misal: qantri.app/toko/barber-barokah)
-      String slug = rawValue.trim();
-
-      if (slug.contains('/toko/')) {
-        slug = slug.split('/toko/').last.replaceAll('/', '');
-      } else if (slug.startsWith('http://') || slug.startsWith('https://')) {
-        final uri = Uri.tryParse(slug);
-        if (uri != null && uri.pathSegments.contains('toko')) {
-          final index = uri.pathSegments.indexOf('toko');
-          if (index + 1 < uri.pathSegments.length) {
-            slug = uri.pathSegments[index + 1];
-          }
+    if (slug.contains('/toko/')) {
+      slug = slug.split('/toko/').last.replaceAll('/', '').trim();
+    } else if (slug.startsWith('http://') || slug.startsWith('https://')) {
+      final uri = Uri.tryParse(slug);
+      if (uri != null) {
+        final idx = uri.pathSegments.indexOf('toko');
+        if (idx != -1 && idx + 1 < uri.pathSegments.length) {
+          slug = uri.pathSegments[idx + 1];
+        } else if (uri.pathSegments.isNotEmpty) {
+          slug = uri.pathSegments.last;
         }
       }
-
-      if (mounted) {
-        context.pushReplacement('/toko/$slug');
-      }
-      break;
     }
+
+    if (slug.isEmpty) return;
+    _navigated = true;
+    context.pushReplacement('/toko/$slug');
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Colors.black,
       appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () =>
+              context.canPop() ? context.pop() : context.go('/customer'),
+        ),
         title: const Text('Pindai QR Merchant'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.flash_on),
-            tooltip: 'Flash',
-            onPressed: () => _controller.toggleTorch(),
+            tooltip: 'Lampu Flash',
+            icon: Icon(_torchOn ? Icons.flash_on : Icons.flash_off),
+            onPressed: () async {
+              await _scannerCtrl.toggleTorch();
+              if (mounted) setState(() => _torchOn = !_torchOn);
+            },
           ),
           IconButton(
-            icon: const Icon(Icons.cameraswitch_outlined),
             tooltip: 'Ganti Kamera',
-            onPressed: () => _controller.switchCamera(),
+            icon: const Icon(Icons.cameraswitch_outlined),
+            onPressed: () => _scannerCtrl.switchCamera(),
           ),
         ],
       ),
-      body: Stack(
-        children: [
-          MobileScanner(
-            controller: _controller,
-            onDetect: _onDetect,
-          ),
-          // Frame overlay pemindaian
-          Center(
-            child: Container(
-              width: 260,
-              height: 260,
-              decoration: BoxDecoration(
-                border: Border.all(color: AppColors.primary, width: 3),
-                borderRadius: BorderRadius.circular(16),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  MobileScanner(
+                    controller: _scannerCtrl,
+                    onDetect: (capture) {
+                      for (final barcode in capture.barcodes) {
+                        final raw = barcode.rawValue;
+                        if (raw != null && raw.isNotEmpty) {
+                          _resolveAndOpenSlug(raw);
+                          break;
+                        }
+                      }
+                    },
+                    errorBuilder: (context, error, _) {
+                      return Container(
+                        color: const Color(0xFF121212),
+                        padding: const EdgeInsets.all(24),
+                        child: Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.videocam_off_outlined,
+                                size: 48,
+                                color: Colors.white54,
+                              ),
+                              const SizedBox(height: 12),
+                              Text(
+                                'Kamera tidak dapat diakses (${error.errorCode.name}). Izinkan akses kamera atau masukkan link/slug merchant di bawah.',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  IgnorePointer(
+                    child: Container(
+                      width: 240,
+                      height: 240,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: AppColors.secondaryGold,
+                          width: 3,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ),
-          Positioned(
-            bottom: 40,
-            left: 20,
-            right: 20,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              decoration: BoxDecoration(
-                color: Colors.black.withAlpha(180),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Text(
-                'Arahkan kamera ke QR Code Merchant Qantri yang tertera di meja atau pintu masuk.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white, fontSize: 13),
+            Container(
+              color: Colors.white,
+              padding: const EdgeInsets.all(16),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        'Arahkan kamera ke QR Code Merchant Qantri atau masukkan tautan / slug toko secara manual:',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _manualCtrl,
+                              decoration: const InputDecoration(
+                                hintText: 'qantri.app/toko/slug-toko',
+                              ),
+                              onSubmitted: _resolveAndOpenSlug,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          SizedBox(
+                            width: 108,
+                            child: ElevatedButton(
+                              onPressed: () =>
+                                  _resolveAndOpenSlug(_manualCtrl.text),
+                              child: const Text('Buka Toko'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

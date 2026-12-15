@@ -1,40 +1,65 @@
+import 'dart:typed_data';
 import '../../domain/entities/pending_subscription_entity.dart';
 import '../datasources/super_admin_remote_data_source.dart';
 
-abstract class SuperAdminRepository {
-  Future<List<PendingSubscriptionEntity>> getSubscriptions({String? statusFilter});
-  Stream<List<PendingSubscriptionEntity>> streamSubscriptions();
-  Future<void> approveSubscription({required String subscriptionId, required String tenantId});
-  Future<void> rejectSubscription({required String subscriptionId, required String tenantId, String? reason});
+class SuperAdminRepositoryImpl {
+  final SuperAdminRemoteDataSource _dataSource;
+
+  SuperAdminRepositoryImpl({SuperAdminRemoteDataSource? dataSource})
+      : _dataSource = dataSource ?? SuperAdminRemoteDataSource();
+
+  Future<SuperAdminDashboardBundle> getDashboardBundle() =>
+      _dataSource.getDashboardBundle();
+
+  Future<void> approveSubscription(String subscriptionId) =>
+      _dataSource.approveSubscription(subscriptionId);
+
+  Future<void> rejectSubscription({
+    required String subscriptionId,
+    required String reason,
+  }) =>
+      _dataSource.rejectSubscription(
+        subscriptionId: subscriptionId,
+        reason: reason,
+      );
+
+  Future<void> extendSubscription30Days({
+    required String tenantId,
+    String? subscriptionId,
+    DateTime? currentEndsAt,
+  }) =>
+      _dataSource.extendSubscription30Days(
+        tenantId: tenantId,
+        subscriptionId: subscriptionId,
+        currentEndsAt: currentEndsAt,
+      );
+
+  Future<void> toggleTenantActive({
+    required String tenantId,
+    required bool isActive,
+  }) =>
+      _dataSource.toggleTenantActive(
+        tenantId: tenantId,
+        isActive: isActive,
+      );
+
+  Future<void> updateSubscriptionPlan({
+    required String planId,
+    required double price,
+    required int maxMonthlyQueues,
+  }) =>
+      _dataSource.updateSubscriptionPlan(
+        planId: planId,
+        price: price,
+        maxMonthlyQueues: maxMonthlyQueues,
+      );
+
+  Future<String> uploadOfficialQrisImage({
+    required Uint8List imageBytes,
+    required String fileName,
+  }) =>
+      _dataSource.uploadOfficialQrisImage(
+        imageBytes: imageBytes,
+        fileName: fileName,
+      );
 }
-
-class SuperAdminRepositoryImpl implements SuperAdminRepository {
-  final SuperAdminRemoteDataSource remoteDataSource;
-
-  SuperAdminRepositoryImpl(this.remoteDataSource);
-
-  @override
-  Future<List<PendingSubscriptionEntity>> getSubscriptions({String? statusFilter}) {
-    return remoteDataSource.getSubscriptions(statusFilter: statusFilter);
-  }
-
-  @override
-  Stream<List<PendingSubscriptionEntity>> streamSubscriptions() {
-    return remoteDataSource.streamSubscriptions();
-  }
-
-  @override
-  Future<void> approveSubscription({required String subscriptionId, required String tenantId}) {
-    return remoteDataSource.approveSubscription(subscriptionId: subscriptionId, tenantId: tenantId);
-  }
-
-  @override
-  Future<void> rejectSubscription({required String subscriptionId, required String tenantId, String? reason}) {
-    return remoteDataSource.rejectSubscription(
-      subscriptionId: subscriptionId,
-      tenantId: tenantId,
-      reason: reason,
-    );
-  }
-}
-

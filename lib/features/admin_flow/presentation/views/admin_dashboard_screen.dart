@@ -1,926 +1,624 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import '../../../../core/presentation/widgets/empty_state_view.dart';
-import '../../../../core/presentation/widgets/error_state_view.dart';
+import '../../../../core/constants/app_constants.dart';
+import '../../../../core/services/notification_service.dart';
+import '../../../../core/services/supabase_service.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../auth/domain/entities/user_entity.dart';
+import '../../../auth/presentation/controllers/auth_controller.dart';
+import '../../../subscription/domain/entities/subscription_entity.dart';
 import '../../../subscription/presentation/controllers/subscription_controller.dart';
-import '../../../subscription/presentation/views/upgrade_plan_screen.dart';
-import '../../domain/entities/admin_queue_entity.dart';
-import '../../domain/entities/admin_service_entity.dart';
 import '../controllers/admin_dashboard_controller.dart';
-import '../widgets/thermal_printer_modal.dart';
+import 'live_queue_pos_screen.dart';
 import 'services_management_screen.dart';
 import 'store_settings_screen.dart';
+import 'subscription_upgrade_screen.dart';
 
 class AdminDashboardScreen extends ConsumerStatefulWidget {
   final String tenantId;
-  final int initialTab;
 
-  const AdminDashboardScreen({
-    super.key,
-    required this.tenantId,
-    this.initialTab = 0,
-  });
+  const AdminDashboardScreen({super.key, required this.tenantId});
 
   @override
-  ConsumerState<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
+  ConsumerState<AdminDashboardScreen> createState() =>
+      _AdminDashboardScreenState();
 }
 
 class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
-  late int _currentIndex;
+  int _selectedIndex = 0;
+  bool _redirectScheduled = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _currentIndex = widget.initialTab;
+  Future<void> _signOut() async {
+    await ref.read(authControllerProvider.notifier).signOut();
+    if (mounted) {
+      context.go('/');
+    }
   }
 
-  static const List<String> _tabTitles = [
-    'Kontrol Antrean POS',
-    'Manajemen Layanan',
-    'Pengaturan Toko & QR',
-    'Paket Langganan & Tagihan',
-  ];
+  String _formatPlanBadge(SubscriptionEntity? sub) {
+    if (sub == null) return 'Trial';
+    if (sub.status == 'trial') return 'Trial';
+    return sub.planName;
+  }
+
+  String _formatQuotaBadge(SubscriptionEntity? sub) {
+    if (sub == null) return 'Kuota: -';
+    if (sub.maxMonthlyQueues <= 0) return 'Kuota: Unlimited';
+    final remaining = (sub.maxMonthlyQueues - sub.usedMonthlyQueues)
+        .clamp(0, sub.maxMonthlyQueues);
+    return 'Sisa Kuota: $remaining/${sub.maxMonthlyQueues}';
+  }
 
   @override
   Widget build(BuildContext context) {
-    final isWide = MediaQuery.of(context).size.width >= 700;
+    final authState = ref.watch(authControllerProvider);
+    final currentUser = SupabaseService.instance.auth.currentUser;
+    final user = authState.user;
 
-    final pages = [
-      _LiveQueuePosTab(tenantId: widget.tenantId),
-      ServicesManagementScreen(tenantId: widget.tenantId),
-      StoreSettingsScreen(tenantId: widget.tenantId),
-      UpgradePlanScreen(tenantId: widget.tenantId, showAppBar: false),
-    ];
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Image.asset(
-              'assets/images/Logo.png',
-              width: 28,
-              height: 28,
-              fit: BoxFit.contain,
-            ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                _tabTitles[_currentIndex],
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
+    if (authState.isInitializing) {
+      return const Scaffold(
+        backgroundColor: AppColors.background,
+        body: Center(
+          child: CircularProgressIndicator(color: AppColors.primaryMaroon),
         ),
-        actions: [
-          if (_currentIndex == 0) ...[
-            IconButton(
-              icon: const Icon(Icons.qr_code_scanner),
-              tooltip: 'Scan QR Tiket',
-              onPressed: () => context.push('/admin/${widget.tenantId}/scan'),
-            ),
-            IconButton(
-              icon: const Icon(Icons.print_outlined),
-              tooltip: 'Printer Bluetooth',
-              onPressed: () {
-                showDialog(
-                  context: context,
-                  builder: (ctx) => const ThermalPrinterModal(),
-                );
-              },
-            ),
-          ],
-          IconButton(
-            icon: const Icon(Icons.home_outlined),
-            tooltip: 'Kembali ke Beranda',
-            onPressed: () => context.go('/'),
-          ),
-        ],
-      ),
-      body: isWide
-          ? Row(
-              children: [
-                NavigationRail(
-                  selectedIndex: _currentIndex,
-                  onDestinationSelected: (idx) => setState(() => _currentIndex = idx),
-                  labelType: NavigationRailLabelType.all,
-                  leading: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 12.0),
-                    child: Image.asset(
-                      'assets/images/Logo.png',
-                      width: 38,
-                      height: 38,
-                      fit: BoxFit.contain,
-                    ),
-                  ),
-                  destinations: const [
-                    NavigationRailDestination(
-                      icon: Icon(Icons.point_of_sale_outlined),
-                      selectedIcon: Icon(Icons.point_of_sale),
-                      label: Text('Antrean'),
-                    ),
-                    NavigationRailDestination(
-                      icon: Icon(Icons.design_services_outlined),
-                      selectedIcon: Icon(Icons.design_services),
-                      label: Text('Layanan'),
-                    ),
-                    NavigationRailDestination(
-                      icon: Icon(Icons.storefront_outlined),
-                      selectedIcon: Icon(Icons.storefront),
-                      label: Text('Toko & QR'),
-                    ),
-                    NavigationRailDestination(
-                      icon: Icon(Icons.workspace_premium_outlined),
-                      selectedIcon: Icon(Icons.workspace_premium),
-                      label: Text('Langganan'),
-                    ),
-                  ],
-                ),
-                const VerticalDivider(width: 1),
-                Expanded(child: pages[_currentIndex]),
-              ],
-            )
-          : pages[_currentIndex],
-      bottomNavigationBar: isWide
-          ? null
-          : BottomNavigationBar(
-              currentIndex: _currentIndex,
-              onTap: (idx) => setState(() => _currentIndex = idx),
-              type: BottomNavigationBarType.fixed,
-              selectedItemColor: AppColors.primary,
-              unselectedItemColor: AppColors.textSecondary,
-              selectedFontSize: 11,
-              unselectedFontSize: 11,
-              items: const [
-                BottomNavigationBarItem(
-                  icon: Icon(Icons.point_of_sale_outlined),
-                  activeIcon: Icon(Icons.point_of_sale),
-                  label: 'Antrean POS',
-                ),
-                BottomNavigationBarItem(
-                  icon: Icon(Icons.design_services_outlined),
-                  activeIcon: Icon(Icons.design_services),
-                  label: 'Layanan',
-                ),
-                BottomNavigationBarItem(
-                  icon: Icon(Icons.storefront_outlined),
-                  activeIcon: Icon(Icons.storefront),
-                  label: 'Toko & QR',
-                ),
-                BottomNavigationBarItem(
-                  icon: Icon(Icons.workspace_premium_outlined),
-                  activeIcon: Icon(Icons.workspace_premium),
-                  label: 'Langganan',
-                ),
-              ],
-            ),
-    );
-  }
-}
-
-// =============================================================================
-// TAB 1: KONTROL ANTREAN (LIVE QUEUE POS)
-// =============================================================================
-class _LiveQueuePosTab extends ConsumerStatefulWidget {
-  final String tenantId;
-
-  const _LiveQueuePosTab({required this.tenantId});
-
-  @override
-  ConsumerState<_LiveQueuePosTab> createState() => _LiveQueuePosTabState();
-}
-
-class _LiveQueuePosTabState extends ConsumerState<_LiveQueuePosTab> {
-  Timer? _autoSkipTimer;
-  String? _autoSkipQueueId;
-  int _autoSkipSecondsRemaining = 0;
-
-  @override
-  void dispose() {
-    _autoSkipTimer?.cancel();
-    super.dispose();
-  }
-
-  void _startAutoSkipCountdown(AdminQueueEntity queue) {
-    _autoSkipTimer?.cancel();
-    setState(() {
-      _autoSkipQueueId = queue.id;
-      _autoSkipSecondsRemaining = 300; // 5 menit toleransi
-    });
-
-    _autoSkipTimer = Timer.periodic(const Duration(seconds: 1), (timer) async {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-      if (_autoSkipSecondsRemaining <= 1) {
-        timer.cancel();
-        setState(() {
-          _autoSkipSecondsRemaining = 0;
-          _autoSkipQueueId = null;
-        });
-        await ref.read(adminDashboardControllerProvider.notifier).skipQueue(queue.id);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Batas toleransi 5 menit habis. Antrean ${queue.formattedQueueNumber} otomatis dilewati (Skip).',
-              ),
-              backgroundColor: Colors.orange,
-            ),
-          );
-        }
-      } else {
-        setState(() => _autoSkipSecondsRemaining--);
-      }
-    });
-  }
-
-  void _cancelAutoSkipTimer() {
-    _autoSkipTimer?.cancel();
-    setState(() {
-      _autoSkipQueueId = null;
-      _autoSkipSecondsRemaining = 0;
-    });
-  }
-
-  void _showSkipToleranceDialog(BuildContext context, AdminQueueEntity queue) {
-    showDialog(
-      context: context,
-      builder: (dCtx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.timer_outlined, color: Colors.orange),
-            SizedBox(width: 8),
-            Text('Toleransi Keterlambatan (5 Menit)'),
-          ],
-        ),
-        content: Text(
-          'Pelanggan ${queue.formattedQueueNumber} (${queue.customerName}) belum hadir?\n\n'
-          'Anda dapat mengaktifkan timer toleransi 5 menit (otomatis terlewati jika tidak hadir) atau langsung melewati antrean sekarang.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dCtx),
-            child: const Text('Batal'),
-          ),
-          OutlinedButton.icon(
-            onPressed: () {
-              Navigator.pop(dCtx);
-              _startAutoSkipCountdown(queue);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Timer toleransi 5 menit (Auto-Skip) dimulai.'),
-                ),
-              );
-            },
-            icon: const Icon(Icons.hourglass_top, size: 16),
-            label: const Text('Auto-Skip 5 Menit'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
-            onPressed: () async {
-              Navigator.pop(dCtx);
-              _cancelAutoSkipTimer();
-              await ref.read(adminDashboardControllerProvider.notifier).skipQueue(queue.id);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Antrean ${queue.formattedQueueNumber} dilewati.')),
-                );
-              }
-            },
-            child: const Text('Lewati Sekarang'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showWalkInDialog(BuildContext context) {
-    final gatekeeper = ref.read(subscriptionGatekeeperProvider(widget.tenantId));
-    if (!gatekeeper.canTakeQueue) {
-      SubscriptionGatekeeper.showUpgradeDialog(context, widget.tenantId);
-      return;
+      );
     }
 
-    final services = (ref.read(adminServicesProvider(widget.tenantId)).valueOrNull ?? [])
-        .where((s) => s.isActive)
-        .toList();
+    // 1. Proteksi Belum Login -> arahkan ke Login Mitra
+    if (currentUser == null || user == null) {
+      if (!_redirectScheduled) {
+        _redirectScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            context.go('/login?role=admin&redirect=%2Fadmin');
+          }
+        });
+      }
+      return Scaffold(
+        backgroundColor: AppColors.background,
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CircularProgressIndicator(color: AppColors.primaryMaroon),
+                const SizedBox(height: 14),
+                const Text('Mengarahkan ke halaman Login Mitra...'),
+                const SizedBox(height: 12),
+                ElevatedButton(
+                  onPressed: () =>
+                      context.go('/login?role=admin&redirect=%2Fadmin'),
+                  child: const Text('Masuk ke Akun Mitra'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
-    final nameController = TextEditingController();
-    final phoneController = TextEditingController();
-    AdminServiceEntity? selectedService = services.isNotEmpty ? services.first : null;
-    bool printReceipt = true;
-
-    showDialog(
-      context: context,
-      builder: (dCtx) => StatefulBuilder(
-        builder: (modalCtx, setModalState) {
-          return AlertDialog(
-            title: const Text('Tambah Antrean Walk-In'),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: nameController,
-                    decoration: const InputDecoration(
-                      labelText: 'Nama Pelanggan *',
-                      hintText: 'Contoh: Budi Santoso',
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: phoneController,
-                    keyboardType: TextInputType.phone,
-                    decoration: const InputDecoration(
-                      labelText: 'No. WhatsApp / HP (Opsional)',
-                      hintText: 'Contoh: 08123456789',
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  if (services.isNotEmpty)
-                    DropdownButtonFormField<AdminServiceEntity>(
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Pilih Layanan',
-                        border: OutlineInputBorder(),
+    // 2. Proteksi Role != 'admin' -> tampilkan Akses Ditolak rapi + Beranda + Logout
+    if (user.role != UserRole.admin) {
+      return Scaffold(
+        backgroundColor: AppColors.background,
+        appBar: AppBar(
+          backgroundColor: AppColors.primaryMaroon,
+          foregroundColor: Colors.white,
+          title: const Text('Panel Admin Merchant'),
+        ),
+        body: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: const BoxDecoration(
+                          color: AppColors.softMaroon,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.lock_outline,
+                          size: 38,
+                          color: AppColors.primaryMaroon,
+                        ),
                       ),
-                      initialValue: selectedService,
-                      items: services.map((s) {
-                        return DropdownMenuItem(
-                          value: s,
-                          child: Text('${s.prefix} • ${s.name} (Rp ${s.price.toStringAsFixed(0)})'),
-                        );
-                      }).toList(),
-                      onChanged: (val) => setModalState(() => selectedService = val),
+                      const SizedBox(height: 16),
+                      const Text(
+                        'Akses Ditolak',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.primaryMaroon,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Akun Anda (${user.email ?? user.displayName}) berstatus "${user.role.value}". Halaman ini khusus untuk Mitra Toko (Admin).',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          onPressed: () => context.go('/'),
+                          icon: const Icon(Icons.home_outlined),
+                          label: const Text('Kembali ke Beranda'),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.error,
+                            side: const BorderSide(color: AppColors.error),
+                          ),
+                          onPressed: _signOut,
+                          icon: const Icon(Icons.logout),
+                          label: const Text('Logout'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // 3. Validasi tenant_id milik admin pada public.profiles
+    final resolvedTenantId =
+        (widget.tenantId.isNotEmpty && widget.tenantId != 'setup')
+            ? widget.tenantId
+            : (user.tenantId ?? '');
+
+    if (resolvedTenantId.isEmpty ||
+        user.tenantId == null ||
+        user.tenantId!.isEmpty) {
+      return const _AdminTenantSetupView();
+    }
+
+    final storeAsync = ref.watch(adminStoreSettingsProvider(resolvedTenantId));
+    final subAsync = ref.watch(tenantSubscriptionProvider(resolvedTenantId));
+
+    final storeName = storeAsync.valueOrNull?.name ?? 'Dashboard Toko';
+    final sub = subAsync.valueOrNull;
+    final planLabel = _formatPlanBadge(sub);
+    final quotaLabel = _formatQuotaBadge(sub);
+
+    final pages = [
+      LiveQueuePosScreen(tenantId: resolvedTenantId),
+      ServicesManagementScreen(tenantId: resolvedTenantId),
+      StoreSettingsScreen(tenantId: resolvedTenantId),
+      SubscriptionUpgradeScreen(tenantId: resolvedTenantId),
+    ];
+
+    const destinations = [
+      (icon: Icons.point_of_sale, label: 'POS Antrean'),
+      (icon: Icons.design_services_outlined, label: 'Layanan'),
+      (icon: Icons.storefront_outlined, label: 'Toko & QR'),
+      (icon: Icons.workspace_premium_outlined, label: 'Langganan'),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= 760;
+
+        return PopScope(
+          canPop: _selectedIndex == 0,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _selectedIndex != 0) {
+              setState(() => _selectedIndex = 0);
+            }
+          },
+          child: Scaffold(
+            backgroundColor: AppColors.background,
+            appBar: AppBar(
+              backgroundColor: AppColors.primaryMaroon,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              titleSpacing: 12,
+              title: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      color: Colors.white,
+                      padding: const EdgeInsets.all(3),
+                      child: Image.asset(
+                        AppConstants.logoAssetPath,
+                        width: 26,
+                        height: 26,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => const Icon(
+                          Icons.storefront,
+                          size: 20,
+                          color: AppColors.primaryMaroon,
+                        ),
+                      ),
                     ),
-                  const SizedBox(height: 8),
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: printReceipt,
-                    onChanged: (v) => setModalState(() => printReceipt = v ?? true),
-                    title: const Text('Cetak Struk Thermal Bluetooth', style: TextStyle(fontSize: 13)),
-                    controlAffinity: ListTileControlAffinity.leading,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          storeName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
+                        ),
+                        Text(
+                          '$planLabel • $quotaLabel',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppColors.softGold,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                if (isWide)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.secondaryGold,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        planLabel.toUpperCase(),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w900,
+                          color: AppColors.primaryMaroonDark,
+                        ),
+                      ),
+                    ),
+                  ),
+                IconButton(
+                  tooltip: 'Refresh Data',
+                  icon: const Icon(Icons.refresh),
+                  onPressed: () {
+                    ref.invalidate(adminStoreSettingsProvider(resolvedTenantId));
+                    ref.invalidate(tenantSubscriptionProvider(resolvedTenantId));
+                    ref.invalidate(adminServicesProvider(resolvedTenantId));
+                  },
+                ),
+                TextButton.icon(
+                  onPressed: _signOut,
+                  icon: const Icon(
+                    Icons.logout,
+                    size: 18,
+                    color: AppColors.secondaryGold,
+                  ),
+                  label: Text(
+                    isWide ? 'Logout (${user.displayName})' : 'Logout',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            body: SafeArea(
+              child: Row(
+                children: [
+                  if (isWide)
+                    NavigationRail(
+                      selectedIndex: _selectedIndex,
+                      onDestinationSelected: (i) =>
+                          setState(() => _selectedIndex = i),
+                      labelType: NavigationRailLabelType.all,
+                      selectedIconTheme:
+                          const IconThemeData(color: AppColors.primaryMaroon),
+                      selectedLabelTextStyle: const TextStyle(
+                        color: AppColors.primaryMaroon,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      destinations: destinations
+                          .map(
+                            (d) => NavigationRailDestination(
+                              icon: Icon(d.icon),
+                              label: Text(d.label),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  if (isWide) const VerticalDivider(width: 1),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        // Status strip ringkas di bawah AppBar agar paket & sisa kuota selalu terlihat jelas
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.softGold.withValues(alpha: 0.45),
+                            border: const Border(
+                              bottom: BorderSide(color: AppColors.border),
+                            ),
+                          ),
+                          child: Wrap(
+                            spacing: 10,
+                            runSpacing: 4,
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.primaryMaroon,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  'Paket $planLabel',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                quotaLabel,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.primaryMaroon,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Expanded(child: pages[_selectedIndex]),
+                      ],
+                    ),
                   ),
                 ],
               ),
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dCtx),
-                child: const Text('Batal'),
-              ),
-              ElevatedButton.icon(
-                onPressed: () async {
-                  final name = nameController.text.trim();
-                  final phone = phoneController.text.trim();
-                  if (name.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Nama pelanggan wajib diisi.')),
-                    );
-                    return;
-                  }
-
-                  Navigator.pop(dCtx);
-                  final created = await ref
-                      .read(adminDashboardControllerProvider.notifier)
-                      .createWalkInQueue(
-                        tenantId: widget.tenantId,
-                        customerName: name,
-                        customerPhone: phone.isNotEmpty ? phone : '-',
-                        serviceId: selectedService?.id,
-                        serviceName: selectedService?.name,
-                        servicePrice: selectedService?.price,
-                      );
-
-                  if (created != null && context.mounted) {
-                    if (printReceipt) {
-                      showDialog(
-                        context: context,
-                        builder: (_) => ThermalPrinterModal(queue: created),
-                      );
-                    } else {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            'Antrean Walk-In ${created.formattedQueueNumber} ditambahkan!',
+            bottomNavigationBar: isWide
+                ? null
+                : BottomNavigationBar(
+                    currentIndex: _selectedIndex,
+                    onTap: (i) => setState(() => _selectedIndex = i),
+                    type: BottomNavigationBarType.fixed,
+                    backgroundColor: AppColors.surface,
+                    selectedItemColor: AppColors.primaryMaroon,
+                    unselectedItemColor: AppColors.textSecondary,
+                    selectedLabelStyle: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                    unselectedLabelStyle: const TextStyle(fontSize: 11),
+                    items: destinations
+                        .map(
+                          (d) => BottomNavigationBarItem(
+                            icon: Icon(d.icon),
+                            label: d.label,
                           ),
-                          backgroundColor: Colors.green,
-                        ),
-                      );
-                    }
-                  }
-                },
-                icon: Icon(printReceipt ? Icons.print : Icons.add_circle_outline, size: 18),
-                label: Text(printReceipt ? 'Tambah & Cetak' : 'Tambah Antrean'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final queuesAsync = ref.watch(adminTodayQueuesStreamProvider(widget.tenantId));
-    final isLandscape = MediaQuery.of(context).size.width >= 750 ||
-        MediaQuery.of(context).orientation == Orientation.landscape;
-
-    return queuesAsync.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
-      error: (e, _) => ErrorStateView(
-        message: 'Gagal memuat antrean: $e',
-        onRetry: () => ref.refresh(adminTodayQueuesStreamProvider(widget.tenantId)),
-      ),
-      data: (queues) {
-        // Prioritas Hero: status 'serving' atau 'calling', jika tidak ada tampilkan null (siap panggil next)
-        final servingOrCalling = queues
-            .where((q) => q.status == 'serving' || q.status == 'calling')
-            .toList();
-        final currentQueue = servingOrCalling.isNotEmpty ? servingOrCalling.first : null;
-        final waitingCount = queues.where((q) => q.status == 'waiting').length;
-
-        final heroPanel = _HeroControlPanel(
-          tenantId: widget.tenantId,
-          allQueues: queues,
-          currentQueue: currentQueue,
-          waitingCount: waitingCount,
-          autoSkipQueueId: _autoSkipQueueId,
-          autoSkipSecondsRemaining: _autoSkipSecondsRemaining,
-          onCancelAutoSkip: _cancelAutoSkipTimer,
-          onRequestSkip: (q) => _showSkipToleranceDialog(context, q),
-          onAddWalkIn: () => _showWalkInDialog(context),
-          onScanQr: () => context.push('/admin/${widget.tenantId}/scan'),
-        );
-
-        final listPanel = _QueueListView(
-          tenantId: widget.tenantId,
-          queues: queues,
-        );
-
-        if (isLandscape) {
-          return Row(
-            children: [
-              Expanded(
-                flex: 5,
-                child: SingleChildScrollView(child: heroPanel),
-              ),
-              const VerticalDivider(width: 1),
-              Expanded(
-                flex: 4,
-                child: listPanel,
-              ),
-            ],
-          );
-        }
-
-        return Column(
-          children: [
-            heroPanel,
-            const Divider(height: 1),
-            Expanded(child: listPanel),
-          ],
+                        )
+                        .toList(),
+                  ),
+          ),
         );
       },
     );
   }
 }
 
-class _HeroControlPanel extends ConsumerWidget {
-  final String tenantId;
-  final List<AdminQueueEntity> allQueues;
-  final AdminQueueEntity? currentQueue;
-  final int waitingCount;
-  final String? autoSkipQueueId;
-  final int autoSkipSecondsRemaining;
-  final VoidCallback onCancelAutoSkip;
-  final void Function(AdminQueueEntity queue) onRequestSkip;
-  final VoidCallback onAddWalkIn;
-  final VoidCallback onScanQr;
-
-  const _HeroControlPanel({
-    required this.tenantId,
-    required this.allQueues,
-    required this.currentQueue,
-    required this.waitingCount,
-    required this.autoSkipQueueId,
-    required this.autoSkipSecondsRemaining,
-    required this.onCancelAutoSkip,
-    required this.onRequestSkip,
-    required this.onAddWalkIn,
-    required this.onScanQr,
-  });
+class _AdminTenantSetupView extends ConsumerStatefulWidget {
+  const _AdminTenantSetupView();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final controller = ref.read(adminDashboardControllerProvider.notifier);
-    final q = currentQueue;
-    final hasWaiting = waitingCount > 0;
-
-    return Padding(
-      padding: const EdgeInsets.all(16.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Top Quick Actions Bar: + Walk-In & Scan QR
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: onAddWalkIn,
-                  icon: const Icon(Icons.person_add_alt_1, size: 18),
-                  label: const Text('+ Antrean Walk-In', style: TextStyle(fontSize: 12)),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: onScanQr,
-                  icon: const Icon(Icons.qr_code_scanner, size: 18),
-                  label: const Text('Scan QR Tiket', style: TextStyle(fontSize: 12)),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-
-          // Kartu Hero Antrean Aktif
-          Card(
-            elevation: 3,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-              side: BorderSide(
-                color: q != null ? AppColors.primary : AppColors.border,
-                width: q != null ? 1.5 : 1,
-              ),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(18.0),
-              child: q == null
-                  ? Column(
-                      children: [
-                        const Icon(Icons.notifications_none, size: 42, color: AppColors.primary),
-                        const SizedBox(height: 8),
-                        const Text(
-                          'Siap Memanggil Antrean',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          hasWaiting
-                              ? 'Ada $waitingCount antrean menunggu giliran.'
-                              : 'Belum ada antrean menunggu saat ini.',
-                          style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                        ),
-                        const SizedBox(height: 14),
-                        ElevatedButton.icon(
-                          onPressed: hasWaiting
-                              ? () => controller.callNextQueue(
-                                    allQueues: allQueues,
-                                    currentActive: null,
-                                  )
-                              : null,
-                          icon: const Icon(Icons.campaign),
-                          label: const Text('Panggil Berikutnya (Call Next)'),
-                        ),
-                      ],
-                    )
-                  : Column(
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: q.status == 'serving'
-                                    ? Colors.green.shade50
-                                    : Colors.blue.shade50,
-                                borderRadius: BorderRadius.circular(20),
-                                border: Border.all(
-                                  color: q.status == 'serving' ? Colors.green : Colors.blue,
-                                ),
-                              ),
-                              child: Text(
-                                q.status == 'serving' ? 'SEDANG DILAYANI' : 'SEDANG DIPANGGIL',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: q.status == 'serving' ? Colors.green : Colors.blue,
-                                ),
-                              ),
-                            ),
-                            _LiveDurationTimer(
-                              startTime: q.servingAt ?? q.calledAt ?? q.createdAt,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          q.formattedQueueNumber,
-                          style: const TextStyle(
-                            fontSize: 54,
-                            fontWeight: FontWeight.w900,
-                            color: AppColors.primary,
-                            height: 1.0,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          q.customerName,
-                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                        ),
-                        if (q.serviceName != null)
-                          Text(
-                            q.serviceName!,
-                            style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                          ),
-
-                        // Auto-Skip Countdown Indicator
-                        if (autoSkipQueueId == q.id && autoSkipSecondsRemaining > 0) ...[
-                          const SizedBox(height: 10),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: Colors.orange.shade50,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: Colors.orange.shade300),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.timer, size: 16, color: Colors.orange),
-                                const SizedBox(width: 6),
-                                Text(
-                                  'Auto-skip dalam ${(autoSkipSecondsRemaining ~/ 60).toString().padLeft(2, '0')}:${(autoSkipSecondsRemaining % 60).toString().padLeft(2, '0')}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.orange.shade900,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                InkWell(
-                                  onTap: onCancelAutoSkip,
-                                  child: const Icon(Icons.close, size: 16, color: Colors.orange),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-
-                        if (q.status == 'calling') ...[
-                          const SizedBox(height: 10),
-                          TextButton.icon(
-                            onPressed: () {
-                              onCancelAutoSkip();
-                              controller.startServing(q.id);
-                            },
-                            icon: const Icon(Icons.play_arrow_rounded),
-                            label: const Text('Pelanggan Tiba → Mulai Layani'),
-                          ),
-                        ],
-                        const SizedBox(height: 14),
-
-                        // 4 Tombol 1-Touch Hero Action
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          alignment: WrapAlignment.center,
-                          children: [
-                            ElevatedButton.icon(
-                              onPressed: hasWaiting
-                                  ? () {
-                                      onCancelAutoSkip();
-                                      controller.callNextQueue(
-                                        allQueues: allQueues,
-                                        currentActive: q,
-                                      );
-                                    }
-                                  : null,
-                              icon: const Icon(Icons.volume_up, size: 18),
-                              label: const Text('Panggil Berikutnya'),
-                            ),
-                            ElevatedButton.icon(
-                              onPressed: q.recallCount < 1
-                                  ? () => controller.recallQueue(q.id)
-                                  : null,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.statusWaiting,
-                              ),
-                              icon: const Icon(Icons.replay, size: 18),
-                              label: Text(
-                                q.recallCount < 1 ? 'Panggil Ulang' : 'Sudah Re-Call (1x)',
-                              ),
-                            ),
-                            ElevatedButton.icon(
-                              onPressed: () {
-                                onCancelAutoSkip();
-                                controller.completeQueue(q.id);
-                              },
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.statusServing,
-                              ),
-                              icon: const Icon(Icons.check_circle_outline, size: 18),
-                              label: const Text('Selesai'),
-                            ),
-                            ElevatedButton.icon(
-                              onPressed: () => onRequestSkip(q),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.statusSkipped,
-                              ),
-                              icon: const Icon(Icons.skip_next, size: 18),
-                              label: const Text('Lewati'),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  ConsumerState<_AdminTenantSetupView> createState() =>
+      _AdminTenantSetupViewState();
 }
 
-class _LiveDurationTimer extends StatefulWidget {
-  final DateTime startTime;
-
-  const _LiveDurationTimer({required this.startTime});
-
-  @override
-  State<_LiveDurationTimer> createState() => _LiveDurationTimerState();
-}
-
-class _LiveDurationTimerState extends State<_LiveDurationTimer> {
-  late Timer _timer;
-  Duration _elapsed = Duration.zero;
-
-  @override
-  void initState() {
-    super.initState();
-    _updateElapsed();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(_updateElapsed);
-    });
-  }
-
-  @override
-  void didUpdateWidget(covariant _LiveDurationTimer oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.startTime != widget.startTime) {
-      _updateElapsed();
-    }
-  }
-
-  void _updateElapsed() {
-    final diff = DateTime.now().difference(widget.startTime);
-    _elapsed = diff.isNegative ? Duration.zero : diff;
-  }
+class _AdminTenantSetupViewState extends ConsumerState<_AdminTenantSetupView> {
+  final _formKey = GlobalKey<FormState>();
+  final _nameCtrl = TextEditingController();
+  final _slugCtrl = TextEditingController();
+  final _typeCtrl = TextEditingController(text: 'Barbershop');
+  final _phoneCtrl = TextEditingController();
+  final _addressCtrl = TextEditingController();
+  bool _saving = false;
 
   @override
   void dispose() {
-    _timer.cancel();
+    _nameCtrl.dispose();
+    _slugCtrl.dispose();
+    _typeCtrl.dispose();
+    _phoneCtrl.dispose();
+    _addressCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _createTenant() async {
+    if (!_formKey.currentState!.validate()) return;
+    final user = ref.read(authControllerProvider).user;
+    if (user == null) return;
+
+    setState(() => _saving = true);
+    try {
+      final newTenantId = await ref
+          .read(adminMerchantDataSourceProvider)
+          .setupNewTenantForAdmin(
+            userId: user.id,
+            name: _nameCtrl.text,
+            slug: _slugCtrl.text,
+            businessType: _typeCtrl.text,
+            phone: _phoneCtrl.text,
+            address: _addressCtrl.text,
+          );
+      await ref.read(authControllerProvider.notifier).refreshProfile();
+      if (!mounted) return;
+      NotificationService.instance.showSuccess(
+        context,
+        'Usaha Anda berhasil didaftarkan beserta Free Trial 7 hari!',
+      );
+      context.go('/admin/$newTenantId');
+    } catch (e) {
+      if (!mounted) return;
+      NotificationService.instance.showError(context, e.toString());
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final minutes = _elapsed.inMinutes.toString().padLeft(2, '0');
-    final seconds = (_elapsed.inSeconds % 60).toString().padLeft(2, '0');
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: Colors.grey.shade100,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.timer_outlined, size: 14, color: AppColors.textSecondary),
-          const SizedBox(width: 4),
-          Text(
-            '$minutes:$seconds',
-            style: const TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 12,
-              fontFamily: 'monospace',
+    final user = ref.watch(authControllerProvider).user;
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      appBar: AppBar(
+        backgroundColor: AppColors.primaryMaroon,
+        foregroundColor: Colors.white,
+        title: const Text('Pengaturan Usaha Mitra'),
+        actions: [
+          TextButton.icon(
+            onPressed: () =>
+                ref.read(authControllerProvider.notifier).signOut(),
+            icon: const Icon(
+              Icons.logout,
+              size: 18,
+              color: AppColors.secondaryGold,
+            ),
+            label: const Text(
+              'Logout',
+              style: TextStyle(color: Colors.white),
             ),
           ),
         ],
       ),
-    );
-  }
-}
-
-class _QueueListView extends ConsumerWidget {
-  final String tenantId;
-  final List<AdminQueueEntity> queues;
-
-  const _QueueListView({required this.tenantId, required this.queues});
-
-  Color _badgeColor(String status) {
-    switch (status) {
-      case 'serving':
-        return Colors.green;
-      case 'calling':
-        return AppColors.primary;
-      case 'waiting':
-        return Colors.orange;
-      case 'skipped':
-        return Colors.red;
-      case 'completed':
-      default:
-        return Colors.grey;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (queues.isEmpty) {
-      return const EmptyStateView(
-        icon: Icons.people_outline,
-        title: 'Belum Ada Antrean Hari Ini',
-        description: 'Daftar antrean pelanggan online maupun walk-in akan muncul di sini secara realtime.',
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'Daftar Antrean Hari Ini',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-              ),
-              Text(
-                'Menunggu: ${queues.where((q) => q.status == 'waiting').length}',
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: AppColors.primary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-            itemCount: queues.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 8),
-            itemBuilder: (ctx, idx) {
-              final item = queues[idx];
-              final color = _badgeColor(item.status);
-              return ListTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: const BorderSide(color: AppColors.border),
-                ),
-                leading: CircleAvatar(
-                  backgroundColor: color.withAlpha(30),
-                  child: Text(
-                    item.formattedQueueNumber,
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: color),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Form(
+                  key: _formKey,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'Tautkan Usaha ke Akun Admin',
+                        style: TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Akun ${user?.email ?? ""} belum terhubung ke tenant di tabel public.profiles. Lengkapi data usaha di bawah untuk mengaktifkan Free Trial 7 hari.',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      TextFormField(
+                        controller: _nameCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Nama Usaha / Toko *',
+                        ),
+                        validator: (v) => v == null || v.trim().isEmpty
+                            ? 'Nama usaha wajib diisi'
+                            : null,
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: _slugCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Slug URL Unik *',
+                          hintText: 'contoh: barber-barokah',
+                        ),
+                        validator: (v) => v == null || v.trim().length < 3
+                            ? 'Slug minimal 3 karakter'
+                            : null,
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: _typeCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Jenis Usaha',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: _phoneCtrl,
+                        keyboardType: TextInputType.phone,
+                        decoration: const InputDecoration(
+                          labelText: 'Nomor WhatsApp Toko',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: _addressCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Alamat Usaha',
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      ElevatedButton(
+                        onPressed: _saving ? null : _createTenant,
+                        child: Text(
+                          _saving
+                              ? 'Menyimpan...'
+                              : 'Buat Usaha & Aktifkan Free Trial 7 Hari',
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                title: Text(item.customerName, style: const TextStyle(fontWeight: FontWeight.w600)),
-                subtitle: Text(
-                  '${item.serviceName ?? "Layanan Umum"} • ${item.status.toUpperCase()}',
-                  style: const TextStyle(fontSize: 12),
-                ),
-                trailing: item.status == 'waiting'
-                    ? IconButton(
-                        icon: const Icon(Icons.campaign_outlined, color: AppColors.primary),
-                        tooltip: 'Panggil Antrean Ini',
-                        onPressed: () {
-                          ref.read(adminDashboardControllerProvider.notifier).callQueue(item.id);
-                        },
-                      )
-                    : item.status == 'skipped' && item.recallCount < 1
-                        ? TextButton(
-                            onPressed: () {
-                              ref.read(adminDashboardControllerProvider.notifier).recallQueue(item.id);
-                            },
-                            child: const Text('Re-Call', style: TextStyle(fontSize: 12)),
-                          )
-                        : null,
-              );
-            },
+              ),
+            ),
           ),
         ),
-      ],
+      ),
     );
   }
 }

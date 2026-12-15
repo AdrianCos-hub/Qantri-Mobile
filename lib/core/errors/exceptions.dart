@@ -1,14 +1,21 @@
-class ServerException implements Exception {
+class AppException implements Exception {
   final String message;
-  const ServerException([this.message = 'Terjadi kesalahan pada server.']);
+  final String? code;
+
+  const AppException(this.message, {this.code});
+
+  @override
+  String toString() => message;
 }
 
-class AppAuthException implements Exception {
-  final String message;
-  const AppAuthException([this.message = 'Gagal melakukan otentikasi.']);
+class AuthAppException extends AppException {
+  const AuthAppException(super.message, {super.code});
 }
 
-class AntiSpamException implements Exception {
-  final String message;
-  const AntiSpamException([this.message = 'Pelanggan sudah memiliki antrean aktif hari ini.']);
+class ServerAppException extends AppException {
+  const ServerAppException(super.message, {super.code});
+}
+
+class ValidationAppException extends AppException {
+  const ValidationAppException(super.message, {super.code});
 }

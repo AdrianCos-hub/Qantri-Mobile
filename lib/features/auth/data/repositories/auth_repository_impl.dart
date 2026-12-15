@@ -1,73 +1,78 @@
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../domain/entities/user_entity.dart';
 import '../../domain/repositories/auth_repository.dart';
 import '../datasources/auth_remote_data_source.dart';
 
 class AuthRepositoryImpl implements AuthRepository {
-  final AuthRemoteDataSource remoteDataSource;
+  final AuthRemoteDataSource _remoteDataSource;
+  UserEntity? _cachedUser;
 
-  AuthRepositoryImpl(this.remoteDataSource);
+  AuthRepositoryImpl({AuthRemoteDataSource? remoteDataSource})
+      : _remoteDataSource = remoteDataSource ?? AuthRemoteDataSource();
 
   @override
-  Future<UserEntity?> getCurrentUser() async {
-    return await remoteDataSource.getCurrentUser();
+  Stream<AuthState> get onAuthStateChange => _remoteDataSource.onAuthStateChange;
+
+  @override
+  UserEntity? get cachedUser => _cachedUser;
+
+  @override
+  Future<UserEntity?> getCurrentUserProfile() async {
+    final profile = await _remoteDataSource.getCurrentUserProfile();
+    _cachedUser = profile;
+    return profile;
+  }
+
+  @override
+  Future<UserEntity> signInWithEmail({
+    required String email,
+    required String password,
+  }) async {
+    final user = await _remoteDataSource.signInWithEmail(
+      email: email,
+      password: password,
+    );
+    _cachedUser = user;
+    return user;
+  }
+
+  @override
+  Future<SignUpOutcome> signUpWithEmail({
+    required String email,
+    required String password,
+    required String fullName,
+    required String role,
+    String? storeName,
+    String? storePhone,
+    String? businessType,
+  }) async {
+    final outcome = await _remoteDataSource.signUpWithEmail(
+      email: email,
+      password: password,
+      fullName: fullName,
+      role: role,
+      storeName: storeName,
+      storePhone: storePhone,
+      businessType: businessType,
+    );
+    if (outcome.user != null) {
+      _cachedUser = outcome.user;
+    }
+    return outcome;
   }
 
   @override
   Future<UserEntity?> signInWithGoogle() async {
-    return await remoteDataSource.signInWithGoogle();
-  }
-
-  @override
-  Future<UserEntity> signInWithEmailPassword(String email, String password) async {
-    return await remoteDataSource.signInWithEmailPassword(email, password);
-  }
-
-  @override
-  Future<UserEntity?> signUpCustomer({
-    required String email,
-    required String password,
-    required String fullName,
-    String? phone,
-  }) async {
-    return await remoteDataSource.signUpCustomer(
-      email: email,
-      password: password,
-      fullName: fullName,
-      phone: phone,
-    );
-  }
-
-  @override
-  Future<UserEntity?> signUpPartnerMerchant({
-    required String email,
-    required String password,
-    required String fullName,
-    required String storeName,
-    required String businessType,
-    String? phone,
-  }) async {
-    return await remoteDataSource.signUpPartnerMerchant(
-      email: email,
-      password: password,
-      fullName: fullName,
-      storeName: storeName,
-      businessType: businessType,
-      phone: phone,
-    );
-  }
-
-  @override
-  Future<String?> getActiveCustomerTicketId() async {
-    return await remoteDataSource.getActiveCustomerTicketId();
+    final user = await _remoteDataSource.signInWithGoogle();
+    if (user != null) {
+      _cachedUser = user;
+    }
+    return user;
   }
 
   @override
   Future<void> signOut() async {
-    await remoteDataSource.signOut();
-  }
-
-  @override
-  Stream<UserEntity?> authStateChanges() {
-    return remoteDataSource.authStateChanges();
+    await _remoteDataSource.signOut();
+    _cachedUser = null;
   }
 }

@@ -8,57 +8,57 @@ class QueueStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Color bg;
-    Color fg;
-    String label;
+    late final String label;
+    late final Color bg;
+    late final Color fg;
 
     switch (status.toLowerCase()) {
-      case 'waiting':
-        bg = AppColors.statusWaiting.withAlpha(40);
-        fg = AppColors.statusWaiting;
-        label = 'Menunggu';
-        break;
       case 'calling':
-        bg = AppColors.statusCalling.withAlpha(40);
-        fg = AppColors.statusCalling;
+      case 'called':
         label = 'Dipanggil';
+        bg = AppColors.softWarning;
+        fg = AppColors.warning;
         break;
       case 'serving':
-        bg = AppColors.statusServing.withAlpha(40);
-        fg = AppColors.statusServing;
         label = 'Dilayani';
+        bg = AppColors.softInfo;
+        fg = AppColors.info;
         break;
       case 'completed':
-        bg = AppColors.statusCompleted.withAlpha(40);
-        fg = AppColors.statusCompleted;
         label = 'Selesai';
+        bg = AppColors.softSuccess;
+        fg = AppColors.success;
         break;
       case 'skipped':
-        bg = AppColors.statusSkipped.withAlpha(40);
-        fg = AppColors.statusSkipped;
-        label = 'Terlewat';
+        label = 'Terlewati';
+        bg = AppColors.softError;
+        fg = AppColors.error;
+        break;
+      case 'cancelled':
+        label = 'Dibatalkan';
+        bg = const Color(0xFFF3F4F6);
+        fg = AppColors.textSecondary;
         break;
       default:
-        bg = AppColors.statusCancelled.withAlpha(40);
-        fg = AppColors.statusCancelled;
-        label = 'Batal';
+        label = 'Menunggu';
+        bg = AppColors.softGold;
+        fg = const Color(0xFF92600A);
     }
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
         label,
         style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
           color: fg,
-          fontWeight: FontWeight.bold,
-          fontSize: 12,
         ),
       ),
     );
   }
 }
-

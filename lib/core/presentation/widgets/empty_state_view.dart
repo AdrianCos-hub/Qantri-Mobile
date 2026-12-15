@@ -4,61 +4,56 @@ import '../../theme/app_colors.dart';
 class EmptyStateView extends StatelessWidget {
   final IconData icon;
   final String title;
-  final String description;
-  final String? actionLabel;
-  final VoidCallback? onAction;
+  final String subtitle;
+  final Widget? action;
 
   const EmptyStateView({
     super.key,
-    this.icon = Icons.inbox_outlined,
+    required this.icon,
     required this.title,
-    required this.description,
-    this.actionLabel,
-    this.onAction,
+    required this.subtitle,
+    this.action,
   });
 
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 32.0, vertical: 24.0),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              padding: const EdgeInsets.all(20),
+              width: 64,
+              height: 64,
               decoration: BoxDecoration(
-                color: AppColors.primaryLight.withAlpha(60),
-                shape: BoxShape.circle,
+                color: AppColors.softMaroon.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(16),
               ),
-              child: Icon(icon, size: 54, color: AppColors.primary),
+              child: Icon(icon, size: 32, color: AppColors.primaryMaroon),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
             Text(
               title,
               textAlign: TextAlign.center,
               style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
                 color: AppColors.textPrimary,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text(
-              description,
+              subtitle,
               textAlign: TextAlign.center,
               style: const TextStyle(
                 fontSize: 13,
                 color: AppColors.textSecondary,
-                height: 1.4,
               ),
             ),
-            if (actionLabel != null && onAction != null) ...[
-              const SizedBox(height: 20),
-              ElevatedButton(
-                onPressed: onAction,
-                child: Text(actionLabel!),
-              ),
+            if (action != null) ...[
+              const SizedBox(height: 16),
+              action!,
             ],
           ],
         ),
@@ -66,4 +61,3 @@ class EmptyStateView extends StatelessWidget {
     );
   }
 }
-

@@ -7,80 +7,52 @@ class AdminQueueModel extends AdminQueueEntity {
     super.customerId,
     super.serviceId,
     super.serviceName,
-    super.servicePrice,
+    super.servicePrefix,
     required super.customerName,
     required super.customerPhone,
     required super.queueNumber,
     required super.queueDate,
-    super.bookingTime,
     required super.type,
     required super.status,
     required super.recallCount,
     super.calledAt,
     super.servingAt,
+    super.skippedAt,
     super.completedAt,
     required super.createdAt,
   });
 
   factory AdminQueueModel.fromJson(Map<String, dynamic> json) {
-    String? sName;
-    double? sPrice;
-    if (json['services'] != null && json['services'] is Map) {
-      sName = json['services']['name'] as String?;
-      sPrice = (json['services']['price'] as num?)?.toDouble();
-    } else {
-      sName = json['service_name'] as String?;
-      sPrice = (json['service_price'] as num?)?.toDouble();
+    DateTime? parseDt(dynamic val) {
+      if (val == null) return null;
+      return DateTime.tryParse(val.toString());
     }
 
-    return AdminQueueModel(
-      id: json['id'] as String,
-      tenantId: json['tenant_id'] as String,
-      customerId: json['customer_id'] as String?,
-      serviceId: json['service_id'] as String?,
-      serviceName: sName,
-      servicePrice: sPrice,
-      customerName: json['customer_name'] as String? ?? '',
-      customerPhone: json['customer_phone'] as String? ?? '',
-      queueNumber: json['queue_number'] as int? ?? 0,
-      queueDate: DateTime.parse(json['queue_date'] as String),
-      bookingTime: json['booking_time'] != null
-          ? DateTime.parse(json['booking_time'] as String)
-          : null,
-      type: json['type'] as String? ?? 'live',
-      status: json['status'] as String? ?? 'waiting',
-      recallCount: json['recall_count'] as int? ?? 0,
-      calledAt: json['called_at'] != null
-          ? DateTime.parse(json['called_at'] as String)
-          : null,
-      servingAt: json['serving_at'] != null
-          ? DateTime.parse(json['serving_at'] as String)
-          : null,
-      completedAt: json['completed_at'] != null
-          ? DateTime.parse(json['completed_at'] as String)
-          : null,
-      createdAt: DateTime.parse(json['created_at'] as String),
-    );
-  }
+    final serviceMap = json['services'] is Map<String, dynamic>
+        ? json['services'] as Map<String, dynamic>
+        : null;
+    final rawPrefix = serviceMap?['prefix_code']?.toString().trim().toUpperCase();
 
-  Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'tenant_id': tenantId,
-      'customer_id': customerId,
-      'service_id': serviceId,
-      'customer_name': customerName,
-      'customer_phone': customerPhone,
-      'queue_number': queueNumber,
-      'queue_date': queueDate.toIso8601String().substring(0, 10),
-      'booking_time': bookingTime?.toIso8601String(),
-      'type': type,
-      'status': status,
-      'recall_count': recallCount,
-      'called_at': calledAt?.toIso8601String(),
-      'serving_at': servingAt?.toIso8601String(),
-      'completed_at': completedAt?.toIso8601String(),
-      'created_at': createdAt.toIso8601String(),
-    };
+    return AdminQueueModel(
+      id: json['id']?.toString() ?? '',
+      tenantId: json['tenant_id']?.toString() ?? '',
+      customerId: json['customer_id']?.toString(),
+      serviceId: json['service_id']?.toString(),
+      serviceName: serviceMap?['name']?.toString(),
+      servicePrefix:
+          (rawPrefix != null && rawPrefix.isNotEmpty) ? rawPrefix : 'A',
+      customerName: json['customer_name']?.toString() ?? '-',
+      customerPhone: json['customer_phone']?.toString() ?? '-',
+      queueNumber: (json['queue_number'] as num?)?.toInt() ?? 0,
+      queueDate: json['queue_date']?.toString() ?? '',
+      type: json['type']?.toString() ?? 'live',
+      status: json['status']?.toString() ?? 'waiting',
+      recallCount: (json['recall_count'] as num?)?.toInt() ?? 0,
+      calledAt: parseDt(json['called_at']),
+      servingAt: parseDt(json['serving_at']),
+      skippedAt: parseDt(json['skipped_at']),
+      completedAt: parseDt(json['completed_at']),
+      createdAt: parseDt(json['created_at']) ?? DateTime.now(),
+    );
   }
 }

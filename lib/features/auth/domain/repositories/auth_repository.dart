@@ -1,24 +1,38 @@
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../entities/user_entity.dart';
 
+class SignUpOutcome {
+  final UserEntity? user;
+  final bool requiresEmailConfirmation;
+
+  const SignUpOutcome({
+    this.user,
+    required this.requiresEmailConfirmation,
+  });
+}
+
 abstract class AuthRepository {
-  Future<UserEntity?> getCurrentUser();
+  Stream<AuthState> get onAuthStateChange;
+  UserEntity? get cachedUser;
+
+  Future<UserEntity?> getCurrentUserProfile();
+
+  Future<UserEntity> signInWithEmail({
+    required String email,
+    required String password,
+  });
+
+  Future<SignUpOutcome> signUpWithEmail({
+    required String email,
+    required String password,
+    required String fullName,
+    required String role,
+    String? storeName,
+    String? storePhone,
+    String? businessType,
+  });
+
   Future<UserEntity?> signInWithGoogle();
-  Future<UserEntity> signInWithEmailPassword(String email, String password);
-  Future<UserEntity?> signUpCustomer({
-    required String email,
-    required String password,
-    required String fullName,
-    String? phone,
-  });
-  Future<UserEntity?> signUpPartnerMerchant({
-    required String email,
-    required String password,
-    required String fullName,
-    required String storeName,
-    required String businessType,
-    String? phone,
-  });
-  Future<String?> getActiveCustomerTicketId();
+
   Future<void> signOut();
-  Stream<UserEntity?> authStateChanges();
 }

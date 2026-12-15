@@ -1,71 +1,155 @@
+import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../../../core/network/supabase_client.dart';
-import '../../data/datasources/super_admin_remote_data_source.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../../core/services/supabase_service.dart';
 import '../../data/repositories/super_admin_repository_impl.dart';
 import '../../domain/entities/pending_subscription_entity.dart';
 
-/// StateProvider untuk bypass simulasi mode preview Super Admin tanpa login ulang
-final superAdminDemoModeProvider = StateProvider<bool>((ref) => false);
-
-final superAdminRemoteDataSourceProvider = Provider<SuperAdminRemoteDataSource>((ref) {
-  final supabase = ref.watch(supabaseClientProvider);
-  return SuperAdminRemoteDataSourceImpl(supabase);
+final superAdminRepositoryProvider = Provider<SuperAdminRepositoryImpl>((ref) {
+  return SuperAdminRepositoryImpl();
 });
 
-final superAdminRepositoryProvider = Provider<SuperAdminRepository>((ref) {
-  final ds = ref.watch(superAdminRemoteDataSourceProvider);
-  return SuperAdminRepositoryImpl(ds);
+final superAdminDashboardProvider =
+    FutureProvider.autoDispose<SuperAdminDashboardBundle>((ref) async {
+  final client = SupabaseService.instance.client;
+  final channel = client.channel('superadmin-live-sync');
+
+  channel
+      .onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'tenant_subscriptions',
+        callback: (_) => ref.invalidateSelf(),
+      )
+      .onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'tenants',
+        callback: (_) => ref.invalidateSelf(),
+      )
+      .onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'subscription_plans',
+        callback: (_) => ref.invalidateSelf(),
+      )
+      .onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'platform_settings',
+        callback: (_) => ref.invalidateSelf(),
+      )
+      .subscribe();
+
+  ref.onDispose(() {
+    client.removeChannel(channel);
+  });
+
+  return ref.watch(superAdminRepositoryProvider).getDashboardBundle();
 });
 
-final superAdminSubscriptionsProvider =
-    FutureProvider.family<List<PendingSubscriptionEntity>, String?>((ref, statusFilter) async {
-  final repo = ref.watch(superAdminRepositoryProvider);
-  return await repo.getSubscriptions(statusFilter: statusFilter);
+final superAdminActionControllerProvider =
+    StateNotifierProvider<SuperAdminActionController, bool>((ref) {
+  return SuperAdminActionController(ref);
 });
 
-class SuperAdminActionNotifier extends StateNotifier<AsyncValue<void>> {
-  final SuperAdminRepository _repository;
+class SuperAdminActionController extends StateNotifier<bool> {
   final Ref _ref;
 
-  SuperAdminActionNotifier(this._repository, this._ref) : super(const AsyncValue.data(null));
+  SuperAdminActionController(this._ref) : super(false);
 
-  Future<void> approve({required String subscriptionId, required String tenantId}) async {
-    state = const AsyncValue.loading();
+  SuperAdminRepositoryImpl get _repo =>
+      _ref.read(superAdminRepositoryProvider);
+
+  Future<void> approveSubscription(String subscriptionId) async {
+    state = true;
     try {
-      await _repository.approveSubscription(
-        subscriptionId: subscriptionId,
-        tenantId: tenantId,
-      );
-      state = const AsyncValue.data(null);
-      _ref.invalidate(superAdminSubscriptionsProvider);
-    } catch (e, st) {
-      state = AsyncValue.error(e, st);
+      await _repo.approveSubscription(subscriptionId);
+      _ref.invalidate(superAdminDashboardProvider);
+    } finally {
+      state = false;
     }
   }
 
-  Future<void> reject({
+  Future<void> rejectSubscription({
     required String subscriptionId,
-    required String tenantId,
-    String? reason,
+    required String reason,
   }) async {
-    state = const AsyncValue.loading();
+    state = true;
     try {
-      await _repository.rejectSubscription(
+      await _repo.rejectSubscription(
         subscriptionId: subscriptionId,
-        tenantId: tenantId,
         reason: reason,
       );
-      state = const AsyncValue.data(null);
-      _ref.invalidate(superAdminSubscriptionsProvider);
-    } catch (e, st) {
-      state = AsyncValue.error(e, st);
+      _ref.invalidate(superAdminDashboardProvider);
+    } finally {
+      state = false;
+    }
+  }
+
+  Future<void> extendSubscription30Days({
+    required String tenantId,
+    String? subscriptionId,
+    DateTime? currentEndsAt,
+  }) async {
+    state = true;
+    try {
+      await _repo.extendSubscription30Days(
+        tenantId: tenantId,
+        subscriptionId: subscriptionId,
+        currentEndsAt: currentEndsAt,
+      );
+      _ref.invalidate(superAdminDashboardProvider);
+    } finally {
+      state = false;
+    }
+  }
+
+  Future<void> toggleTenantActive({
+    required String tenantId,
+    required bool isActive,
+  }) async {
+    state = true;
+    try {
+      await _repo.toggleTenantActive(tenantId: tenantId, isActive: isActive);
+      _ref.invalidate(superAdminDashboardProvider);
+    } finally {
+      state = false;
+    }
+  }
+
+  Future<void> updateSubscriptionPlan({
+    required String planId,
+    required double price,
+    required int maxMonthlyQueues,
+  }) async {
+    state = true;
+    try {
+      await _repo.updateSubscriptionPlan(
+        planId: planId,
+        price: price,
+        maxMonthlyQueues: maxMonthlyQueues,
+      );
+      _ref.invalidate(superAdminDashboardProvider);
+    } finally {
+      state = false;
+    }
+  }
+
+  Future<String> uploadOfficialQrisImage({
+    required Uint8List imageBytes,
+    required String fileName,
+  }) async {
+    state = true;
+    try {
+      final url = await _repo.uploadOfficialQrisImage(
+        imageBytes: imageBytes,
+        fileName: fileName,
+      );
+      _ref.invalidate(superAdminDashboardProvider);
+      return url;
+    } finally {
+      state = false;
     }
   }
 }
-
-final superAdminActionProvider =
-    StateNotifierProvider<SuperAdminActionNotifier, AsyncValue<void>>((ref) {
-  final repo = ref.watch(superAdminRepositoryProvider);
-  return SuperAdminActionNotifier(repo, ref);
-});
-

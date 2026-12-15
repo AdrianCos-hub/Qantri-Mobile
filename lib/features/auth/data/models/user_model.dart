@@ -3,23 +3,23 @@ import '../../domain/entities/user_entity.dart';
 class UserModel extends UserEntity {
   const UserModel({
     required super.id,
-    required super.email,
-    required super.fullName,
+    super.email,
+    super.fullName,
     super.phone,
     super.avatarUrl,
-    required super.role,
+    super.role,
     super.tenantId,
   });
 
   factory UserModel.fromJson(Map<String, dynamic> json) {
     return UserModel(
-      id: json['id'] as String,
-      email: json['email'] as String? ?? '',
-      fullName: json['full_name'] as String? ?? '',
-      phone: json['phone'] as String?,
-      avatarUrl: json['avatar_url'] as String?,
-      role: json['role'] as String? ?? 'customer',
-      tenantId: json['tenant_id'] as String?,
+      id: json['id']?.toString() ?? '',
+      email: json['email']?.toString(),
+      fullName: json['full_name']?.toString(),
+      phone: json['phone']?.toString(),
+      avatarUrl: json['avatar_url']?.toString(),
+      role: UserRole.fromString(json['role']?.toString()),
+      tenantId: json['tenant_id']?.toString(),
     );
   }
 
@@ -30,9 +30,8 @@ class UserModel extends UserEntity {
       'full_name': fullName,
       'phone': phone,
       'avatar_url': avatarUrl,
-      'role': role,
+      'role': role.value,
       'tenant_id': tenantId,
     };
   }
 }
-

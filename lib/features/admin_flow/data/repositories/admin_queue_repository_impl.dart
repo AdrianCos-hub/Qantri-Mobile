@@ -3,61 +3,44 @@ import '../../domain/repositories/admin_queue_repository.dart';
 import '../datasources/admin_queue_data_source.dart';
 
 class AdminQueueRepositoryImpl implements AdminQueueRepository {
-  final AdminQueueDataSource dataSource;
+  final AdminQueueDataSource _dataSource;
 
-  AdminQueueRepositoryImpl(this.dataSource);
-
-  @override
-  Stream<List<AdminQueueEntity>> streamTodayQueues(String tenantId) {
-    return dataSource.streamTodayQueues(tenantId);
-  }
+  AdminQueueRepositoryImpl({AdminQueueDataSource? dataSource})
+      : _dataSource = dataSource ?? AdminQueueDataSource();
 
   @override
-  Future<void> callQueue(String queueId) async {
-    await dataSource.updateQueueStatus(
-      queueId: queueId,
-      status: 'calling',
-      extraFields: {'called_at': DateTime.now().toIso8601String()},
-    );
-  }
+  Stream<List<AdminQueueEntity>> streamQueuesToday(String tenantId) =>
+      _dataSource.streamQueuesToday(tenantId);
 
   @override
-  Future<void> startServing(String queueId) async {
-    await dataSource.updateQueueStatus(
-      queueId: queueId,
-      status: 'serving',
-      extraFields: {'serving_at': DateTime.now().toIso8601String()},
-    );
-  }
+  Future<List<AdminQueueEntity>> getQueuesToday(String tenantId) =>
+      _dataSource.getQueuesToday(tenantId);
 
   @override
-  Future<void> completeQueue(String queueId) async {
-    await dataSource.updateQueueStatus(
-      queueId: queueId,
-      status: 'completed',
-      extraFields: {'completed_at': DateTime.now().toIso8601String()},
-    );
-  }
+  Future<AdminQueueEntity?> callNextQueue(String tenantId) =>
+      _dataSource.callNextQueue(tenantId);
 
   @override
-  Future<void> skipQueue(String queueId) async {
-    await dataSource.updateQueueStatus(
-      queueId: queueId,
-      status: 'skipped',
-    );
-  }
+  Future<void> recallQueue(String queueId) => _dataSource.recallQueue(queueId);
 
   @override
-  Future<void> recallQueue(String queueId) async {
-    await dataSource.updateQueueStatus(
-      queueId: queueId,
-      status: 'calling',
-      extraFields: {
-        'called_at': DateTime.now().toIso8601String(),
-        'recall_count': 1,
-      },
-    );
-  }
+  Future<void> recallSkippedQueue(String queueId) =>
+      _dataSource.recallQueue(queueId);
+
+  @override
+  Future<void> startServingQueue(String queueId) =>
+      _dataSource.startServingQueue(queueId);
+
+  @override
+  Future<void> completeQueue(String queueId) =>
+      _dataSource.completeQueue(queueId);
+
+  @override
+  Future<void> skipQueue(String queueId) => _dataSource.skipQueue(queueId);
+
+  @override
+  Future<void> expireSkippedQueue(String queueId) =>
+      _dataSource.expireSkippedQueue(queueId);
 
   @override
   Future<AdminQueueEntity> createWalkInQueue({
@@ -65,21 +48,18 @@ class AdminQueueRepositoryImpl implements AdminQueueRepository {
     required String customerName,
     required String customerPhone,
     String? serviceId,
-    String? serviceName,
-    double? servicePrice,
-  }) async {
-    return await dataSource.createWalkInQueue(
-      tenantId: tenantId,
-      customerName: customerName,
-      customerPhone: customerPhone,
-      serviceId: serviceId,
-      serviceName: serviceName,
-      servicePrice: servicePrice,
-    );
-  }
+  }) =>
+      _dataSource.createWalkInQueue(
+        tenantId: tenantId,
+        customerName: customerName,
+        customerPhone: customerPhone,
+        serviceId: serviceId,
+      );
 
   @override
-  Future<AdminQueueEntity?> getQueueById(String tenantId, String queueIdOrCode) {
-    return dataSource.getQueueById(tenantId, queueIdOrCode);
-  }
+  Future<AdminQueueEntity?> verifyTicketByCode({
+    required String tenantId,
+    required String code,
+  }) =>
+      _dataSource.verifyTicketByCode(tenantId: tenantId, code: code);
 }

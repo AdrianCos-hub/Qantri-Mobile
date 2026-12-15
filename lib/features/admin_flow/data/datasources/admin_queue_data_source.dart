@@ -1,315 +1,250 @@
-import 'dart:async';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../../core/constants/app_constants.dart';
+import '../../../../core/errors/exceptions.dart';
+import '../../../../core/services/supabase_service.dart';
+import '../../../../core/utils/date_formatter.dart';
 import '../models/admin_queue_model.dart';
 
-abstract class AdminQueueDataSource {
-  Stream<List<AdminQueueModel>> streamTodayQueues(String tenantId);
-  Future<void> updateQueueStatus({
-    required String queueId,
-    required String status,
-    Map<String, dynamic>? extraFields,
-  });
-  Future<AdminQueueModel> createWalkInQueue({
-    required String tenantId,
-    required String customerName,
-    required String customerPhone,
-    String? serviceId,
-    String? serviceName,
-    double? servicePrice,
-  });
-  Future<AdminQueueModel?> getQueueById(String tenantId, String queueIdOrCode);
-}
+class AdminQueueDataSource {
+  final SupabaseClient _client;
 
-class AdminQueueDataSourceImpl implements AdminQueueDataSource {
-  final SupabaseClient supabaseClient;
+  AdminQueueDataSource({SupabaseClient? client})
+      : _client = client ?? SupabaseService.instance.client;
 
-  AdminQueueDataSourceImpl(this.supabaseClient);
-
-  // Store simulasi lokal per tenant untuk preview & offline fallback
-  static final Map<String, List<AdminQueueModel>> _demoQueuesByTenant = {};
-  static final StreamController<void> _demoQueueStreamCtrl = StreamController<void>.broadcast();
-
-  static bool _isUuid(String id) => RegExp(
-        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-      ).hasMatch(id);
-
-  static List<AdminQueueModel> _getOrCreateDemoQueues(String tenantId) {
-    return _demoQueuesByTenant.putIfAbsent(tenantId, () {
-      final now = DateTime.now();
-      return [
-        AdminQueueModel(
-          id: 'demo-q-1',
-          tenantId: tenantId,
-          serviceId: 'srv-001',
-          serviceName: 'Gentleman Haircut & Styling',
-          servicePrice: 45000,
-          customerName: 'Raka Pratama',
-          customerPhone: '0812-1111-2222',
-          queueNumber: 1,
-          queueDate: now,
-          type: 'live',
-          status: 'completed',
-          recallCount: 0,
-          calledAt: now.subtract(const Duration(minutes: 40)),
-          servingAt: now.subtract(const Duration(minutes: 38)),
-          completedAt: now.subtract(const Duration(minutes: 12)),
-          createdAt: now.subtract(const Duration(minutes: 55)),
-        ),
-        AdminQueueModel(
-          id: 'demo-q-2',
-          tenantId: tenantId,
-          serviceId: 'srv-001',
-          serviceName: 'Gentleman Haircut & Styling',
-          servicePrice: 45000,
-          customerName: 'Budi Santoso',
-          customerPhone: '0812-3456-7890',
-          queueNumber: 2,
-          queueDate: now,
-          type: 'live',
-          status: 'serving',
-          recallCount: 0,
-          calledAt: now.subtract(const Duration(minutes: 8)),
-          servingAt: now.subtract(const Duration(minutes: 6)),
-          createdAt: now.subtract(const Duration(minutes: 35)),
-        ),
-        AdminQueueModel(
-          id: 'demo-q-3',
-          tenantId: tenantId,
-          serviceId: 'srv-002',
-          serviceName: 'Beard Trim & Hot Towel Shave',
-          servicePrice: 25000,
-          customerName: 'Andi Wijaya',
-          customerPhone: '0813-4567-8901',
-          queueNumber: 3,
-          queueDate: now,
-          type: 'live',
-          status: 'waiting',
-          recallCount: 0,
-          createdAt: now.subtract(const Duration(minutes: 25)),
-        ),
-        AdminQueueModel(
-          id: 'demo-q-4',
-          tenantId: tenantId,
-          serviceId: 'srv-003',
-          serviceName: 'Full Treatment (Potong + Cuci)',
-          servicePrice: 75000,
-          customerName: 'Dimas Saputra',
-          customerPhone: '0857-9988-7766',
-          queueNumber: 4,
-          queueDate: now,
-          type: 'booking',
-          bookingTime: now.add(const Duration(minutes: 30)),
-          status: 'waiting',
-          recallCount: 0,
-          createdAt: now.subtract(const Duration(minutes: 15)),
-        ),
-        AdminQueueModel(
-          id: 'demo-q-5',
-          tenantId: tenantId,
-          serviceId: 'srv-001',
-          serviceName: 'Gentleman Haircut & Styling',
-          servicePrice: 45000,
-          customerName: 'Fajar Nugroho (Walk-In)',
-          customerPhone: '0821-3344-5566',
-          queueNumber: 5,
-          queueDate: now,
-          type: 'live',
-          status: 'waiting',
-          recallCount: 0,
-          createdAt: now.subtract(const Duration(minutes: 5)),
-        ),
-      ];
-    });
+  Stream<List<AdminQueueModel>> streamQueuesToday(String tenantId) {
+    final today = DateFormatter.formatDbDate(DateTime.now());
+    return _client
+        .from('queues')
+        .stream(primaryKey: ['id'])
+        .eq('tenant_id', tenantId)
+        .map((rows) {
+          final list = rows
+              .where((r) => r['queue_date']?.toString() == today)
+              .map(
+                (r) => AdminQueueModel.fromJson(Map<String, dynamic>.from(r)),
+              )
+              .toList();
+          list.sort((a, b) => a.queueNumber.compareTo(b.queueNumber));
+          return list;
+        });
   }
 
-  @override
-  Stream<List<AdminQueueModel>> streamTodayQueues(String tenantId) async* {
-    if (!_isUuid(tenantId)) {
-      yield List<AdminQueueModel>.from(_getOrCreateDemoQueues(tenantId));
-      await for (final _ in _demoQueueStreamCtrl.stream) {
-        yield List<AdminQueueModel>.from(_getOrCreateDemoQueues(tenantId));
-      }
-      return;
-    }
-
+  Future<List<AdminQueueModel>> getQueuesToday(String tenantId) async {
     try {
-      await for (final list in supabaseClient
+      final today = DateFormatter.formatDbDate(DateTime.now());
+      final rows = await _client
           .from('queues')
-          .stream(primaryKey: ['id'])
+          .select('*, services(name, prefix_code)')
           .eq('tenant_id', tenantId)
-          .order('queue_number', ascending: true)) {
-        if (list.isEmpty) {
-          yield List<AdminQueueModel>.from(_getOrCreateDemoQueues(tenantId));
-        } else {
-          yield list.map((json) => AdminQueueModel.fromJson(json)).toList();
-        }
-      }
-    } catch (_) {
-      yield List<AdminQueueModel>.from(_getOrCreateDemoQueues(tenantId));
-      await for (final _ in _demoQueueStreamCtrl.stream) {
-        yield List<AdminQueueModel>.from(_getOrCreateDemoQueues(tenantId));
-      }
+          .eq('queue_date', today)
+          .order('queue_number', ascending: true);
+
+      return (rows as List)
+          .map(
+            (e) =>
+                AdminQueueModel.fromJson(Map<String, dynamic>.from(e as Map)),
+          )
+          .toList();
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memuat daftar antrean: ${e.message}');
     }
   }
 
-  @override
-  Future<void> updateQueueStatus({
-    required String queueId,
-    required String status,
-    Map<String, dynamic>? extraFields,
-  }) async {
-    // Update in demo store if present
-    bool updatedDemo = false;
-    for (final entry in _demoQueuesByTenant.entries) {
-      final list = entry.value;
-      final idx = list.indexWhere((q) => q.id == queueId);
-      if (idx != -1) {
-        final q = list[idx];
-        final now = DateTime.now();
-        list[idx] = AdminQueueModel(
-          id: q.id,
-          tenantId: q.tenantId,
-          customerId: q.customerId,
-          serviceId: q.serviceId,
-          serviceName: q.serviceName,
-          servicePrice: q.servicePrice,
-          customerName: q.customerName,
-          customerPhone: q.customerPhone,
-          queueNumber: q.queueNumber,
-          queueDate: q.queueDate,
-          bookingTime: q.bookingTime,
-          type: q.type,
-          status: status,
-          recallCount: (extraFields?['recall_count'] as int?) ?? q.recallCount,
-          calledAt: extraFields?['called_at'] != null ? now : q.calledAt,
-          servingAt: extraFields?['serving_at'] != null ? now : q.servingAt,
-          completedAt: extraFields?['completed_at'] != null ? now : q.completedAt,
-          createdAt: q.createdAt,
-        );
-        updatedDemo = true;
-      }
-    }
-    if (updatedDemo) {
-      _demoQueueStreamCtrl.add(null);
-      if (queueId.startsWith('demo-')) return;
-    }
-
+  Future<AdminQueueModel?> callNextQueue(String tenantId) async {
     try {
-      final updates = <String, dynamic>{
-        'status': status,
-        ...?extraFields,
-      };
-      await supabaseClient.from('queues').update(updates).eq('id', queueId);
-    } catch (_) {
-      // Fallback aman untuk preview
-    }
-  }
+      final today = DateFormatter.formatDbDate(DateTime.now());
+      final nowIso = DateTime.now().toUtc().toIso8601String();
 
-  @override
-  Future<AdminQueueModel> createWalkInQueue({
-    required String tenantId,
-    required String customerName,
-    required String customerPhone,
-    String? serviceId,
-    String? serviceName,
-    double? servicePrice,
-  }) async {
-    if (!_isUuid(tenantId)) {
-      final list = _getOrCreateDemoQueues(tenantId);
-      final nextNumber = list.isEmpty
-          ? 1
-          : list.map((e) => e.queueNumber).reduce((a, b) => a > b ? a : b) + 1;
-      final now = DateTime.now();
-      final created = AdminQueueModel(
-        id: 'demo-q-${now.millisecondsSinceEpoch}',
-        tenantId: tenantId,
-        serviceId: serviceId,
-        serviceName: serviceName ?? 'Layanan Walk-In',
-        servicePrice: servicePrice ?? 45000,
-        customerName: '$customerName (Walk-In)',
-        customerPhone: customerPhone,
-        queueNumber: nextNumber,
-        queueDate: now,
-        type: 'live',
-        status: 'waiting',
-        recallCount: 0,
-        createdAt: now,
-      );
-      list.add(created);
-      _demoQueueStreamCtrl.add(null);
-      return created;
-    }
-
-    try {
-      final today = DateTime.now().toIso8601String().substring(0, 10);
-      final response = await supabaseClient
+      // Selesaikan antrean aktif sebelumnya bila kasir langsung menekan Panggil Berikutnya
+      await _client
           .from('queues')
-          .insert({
-            'tenant_id': tenantId,
-            'customer_name': customerName,
-            'customer_phone': customerPhone,
-            'service_id': serviceId,
-            'queue_date': today,
-            'type': 'live',
-            'status': 'waiting',
+          .update({
+            'status': 'completed',
+            'completed_at': nowIso,
           })
-          .select()
+          .eq('tenant_id', tenantId)
+          .eq('queue_date', today)
+          .inFilter('status', ['calling', 'called', 'serving']);
+
+      // Ambil antrean terdepan yang masih menunggu
+      final nextRow = await _client
+          .from('queues')
+          .select('*, services(name, prefix_code)')
+          .eq('tenant_id', tenantId)
+          .eq('queue_date', today)
+          .eq('status', 'waiting')
+          .order('queue_number', ascending: true)
+          .limit(1)
+          .maybeSingle();
+
+      if (nextRow == null) return null;
+
+      final updated = await _client
+          .from('queues')
+          .update({
+            'status': 'called',
+            'called_at': nowIso,
+          })
+          .eq('id', nextRow['id'].toString())
+          .select('*, services(name, prefix_code)')
           .single();
 
-      return AdminQueueModel.fromJson(response);
-    } catch (_) {
-      // Fallback jika insert gagal di mode preview
-      final list = _getOrCreateDemoQueues(tenantId);
-      final nextNumber = list.isEmpty
-          ? 1
-          : list.map((e) => e.queueNumber).reduce((a, b) => a > b ? a : b) + 1;
-      final now = DateTime.now();
-      final created = AdminQueueModel(
-        id: 'demo-q-${now.millisecondsSinceEpoch}',
-        tenantId: tenantId,
-        serviceId: serviceId,
-        serviceName: serviceName ?? 'Layanan Walk-In',
-        servicePrice: servicePrice ?? 45000,
-        customerName: '$customerName (Walk-In)',
-        customerPhone: customerPhone,
-        queueNumber: nextNumber,
-        queueDate: now,
-        type: 'live',
-        status: 'waiting',
-        recallCount: 0,
-        createdAt: now,
+      return AdminQueueModel.fromJson(updated);
+    } on PostgrestException catch (e) {
+      throw ServerAppException(
+        'Gagal memanggil antrean berikutnya: ${e.message}',
       );
-      list.add(created);
-      _demoQueueStreamCtrl.add(null);
-      return created;
     }
   }
 
-  @override
-  Future<AdminQueueModel?> getQueueById(String tenantId, String queueIdOrCode) async {
-    final normalized = queueIdOrCode.trim();
-    // Cek di demo store terlebih dahulu
-    final demoList = _getOrCreateDemoQueues(tenantId);
-    for (final q in demoList) {
-      if (q.id == normalized ||
-          q.formattedQueueNumber.toLowerCase() == normalized.toLowerCase() ||
-          normalized.contains(q.id)) {
-        return q;
-      }
-    }
-
-    if (!_isUuid(normalized)) return null;
-
+  Future<void> recallQueue(String queueId) async {
     try {
-      final res = await supabaseClient
+      final row = await _client
           .from('queues')
-          .select('*, services(name, price)')
-          .eq('id', normalized)
-          .maybeSingle();
-      if (res == null) return null;
-      return AdminQueueModel.fromJson(res);
-    } catch (_) {
+          .select('recall_count, status')
+          .eq('id', queueId)
+          .single();
+
+      final currentRecall = (row['recall_count'] as num?)?.toInt() ?? 0;
+      if (currentRecall >= AppConstants.maxRecallCount) {
+        throw const ValidationAppException(
+          'Batas panggil ulang maksimal 1 kali sudah digunakan.',
+        );
+      }
+
+      await _client.from('queues').update({
+        'status': 'called',
+        'recall_count': currentRecall + 1,
+        'called_at': DateTime.now().toUtc().toIso8601String(),
+        'skipped_at': null,
+      }).eq('id', queueId);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memanggil ulang antrean: ${e.message}');
+    }
+  }
+
+  Future<void> startServingQueue(String queueId) async {
+    try {
+      await _client.from('queues').update({
+        'status': 'serving',
+        'serving_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', queueId);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memulai layanan: ${e.message}');
+    }
+  }
+
+  Future<void> completeQueue(String queueId) async {
+    try {
+      await _client.from('queues').update({
+        'status': 'completed',
+        'completed_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', queueId);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal menyelesaikan antrean: ${e.message}');
+    }
+  }
+
+  Future<void> skipQueue(String queueId) async {
+    try {
+      await _client.from('queues').update({
+        'status': 'skipped',
+        'skipped_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', queueId);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal melewati antrean: ${e.message}');
+    }
+  }
+
+  Future<void> expireSkippedQueue(String queueId) async {
+    try {
+      await _client.from('queues').update({
+        'status': 'cancelled',
+      }).eq('id', queueId).eq('status', 'skipped');
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal menghanguskan tiket: ${e.message}');
+    }
+  }
+
+  Future<AdminQueueModel> createWalkInQueue({
+    required String tenantId,
+    required String customerName,
+    required String customerPhone,
+    String? serviceId,
+  }) async {
+    try {
+      final today = DateFormatter.formatDbDate(DateTime.now());
+      final payload = {
+        'tenant_id': tenantId,
+        'customer_id': null,
+        if (serviceId != null && serviceId.isNotEmpty) 'service_id': serviceId,
+        'customer_name': customerName.trim(),
+        'customer_phone':
+            customerPhone.trim().isEmpty ? '-' : customerPhone.trim(),
+        'queue_number': 0,
+        'queue_date': today,
+        'type': 'live',
+        'status': 'waiting',
+      };
+
+      final inserted = await _client
+          .from('queues')
+          .insert(payload)
+          .select('*, services(name, prefix_code)')
+          .single();
+
+      return AdminQueueModel.fromJson(inserted);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal membuat tiket walk-in: ${e.message}');
+    }
+  }
+
+  Future<AdminQueueModel?> verifyTicketByCode({
+    required String tenantId,
+    required String code,
+  }) async {
+    try {
+      final normalized = code.trim();
+      if (normalized.isEmpty) return null;
+
+      final today = DateFormatter.formatDbDate(DateTime.now());
+      final queues = await getQueuesToday(tenantId);
+
+      for (final q in queues) {
+        final formatted = DateFormatter.formatQueueNumber(
+          q.queueNumber,
+          prefix: q.servicePrefix,
+        );
+        final defaultFormatted = DateFormatter.formatQueueNumber(q.queueNumber);
+        if (q.id.toLowerCase() == normalized.toLowerCase() ||
+            formatted.toLowerCase() == normalized.toLowerCase() ||
+            defaultFormatted.toLowerCase() == normalized.toLowerCase() ||
+            normalized.toLowerCase().contains(q.id.toLowerCase())) {
+          return AdminQueueModel(
+            id: q.id,
+            tenantId: q.tenantId,
+            customerId: q.customerId,
+            serviceId: q.serviceId,
+            serviceName: q.serviceName,
+            servicePrefix: q.servicePrefix,
+            customerName: q.customerName,
+            customerPhone: q.customerPhone,
+            queueNumber: q.queueNumber,
+            queueDate: today,
+            type: q.type,
+            status: q.status,
+            recallCount: q.recallCount,
+            calledAt: q.calledAt,
+            servingAt: q.servingAt,
+            skippedAt: q.skippedAt,
+            completedAt: q.completedAt,
+            createdAt: q.createdAt,
+          );
+        }
+      }
       return null;
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memverifikasi tiket: ${e.message}');
     }
   }
 }

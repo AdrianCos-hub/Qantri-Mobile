@@ -4,68 +4,75 @@ import '../../domain/repositories/queue_repository.dart';
 import '../datasources/queue_remote_data_source.dart';
 
 class QueueRepositoryImpl implements QueueRepository {
-  final QueueRemoteDataSource remoteDataSource;
+  final QueueRemoteDataSource _remoteDataSource;
 
-  QueueRepositoryImpl(this.remoteDataSource);
-
-  @override
-  Future<TenantEntity?> getTenantBySlug(String slug) async {
-    return await remoteDataSource.getTenantBySlug(slug);
-  }
+  QueueRepositoryImpl({QueueRemoteDataSource? remoteDataSource})
+      : _remoteDataSource = remoteDataSource ?? QueueRemoteDataSource();
 
   @override
-  Future<QueueTicketEntity> takeLiveQueue({
+  Future<List<TenantEntity>> getActiveTenants() =>
+      _remoteDataSource.getActiveTenants();
+
+  @override
+  Future<TenantEntity> getTenantBySlug(String slug) =>
+      _remoteDataSource.getTenantBySlug(slug);
+
+  @override
+  Future<List<QueueTicketEntity>> getCustomerActiveTicketsToday(
+    String customerId,
+  ) =>
+      _remoteDataSource.getCustomerActiveTicketsToday(customerId);
+
+  @override
+  Future<List<QueueTicketEntity>> getCustomerQueueHistory(
+    String customerId,
+  ) =>
+      _remoteDataSource.getCustomerQueueHistory(customerId);
+
+  @override
+  Future<QueueTicketEntity?> getActiveTicketForTenant({
+    required String customerId,
     required String tenantId,
+    required String queueDate,
+  }) =>
+      _remoteDataSource.getActiveTicketForTenant(
+        customerId: customerId,
+        tenantId: tenantId,
+        queueDate: queueDate,
+      );
+
+  @override
+  Future<QueueTicketEntity> takeQueueTicket({
+    required String tenantId,
+    required String customerId,
+    required String serviceId,
     required String customerName,
     required String customerPhone,
-    String? serviceId,
-    String? fcmToken,
-  }) async {
-    return await remoteDataSource.takeLiveQueue(
-      tenantId: tenantId,
-      customerName: customerName,
-      customerPhone: customerPhone,
-      serviceId: serviceId,
-      fcmToken: fcmToken,
-    );
-  }
+    required String type,
+    DateTime? bookingTime,
+  }) =>
+      _remoteDataSource.takeQueueTicket(
+        tenantId: tenantId,
+        customerId: customerId,
+        serviceId: serviceId,
+        customerName: customerName,
+        customerPhone: customerPhone,
+        type: type,
+        bookingTime: bookingTime,
+      );
 
   @override
-  Future<QueueTicketEntity> bookQueue({
-    required String tenantId,
-    required String customerName,
-    required String customerPhone,
-    required DateTime bookingTime,
-    String? serviceId,
-    String? fcmToken,
-  }) async {
-    return await remoteDataSource.bookQueue(
-      tenantId: tenantId,
-      customerName: customerName,
-      customerPhone: customerPhone,
-      bookingTime: bookingTime,
-      serviceId: serviceId,
-      fcmToken: fcmToken,
-    );
-  }
+  Future<QueueTicketEntity> getTicketById(String queueId) =>
+      _remoteDataSource.getTicketById(queueId);
 
   @override
-  Future<QueueTicketEntity?> getActiveUserQueue(String tenantId) async {
-    return await remoteDataSource.getActiveUserQueue(tenantId);
-  }
+  Stream<List<QueueTicketEntity>> streamTenantQueuesToday(
+    String tenantId,
+    String queueDate,
+  ) =>
+      _remoteDataSource.streamTenantQueuesToday(tenantId, queueDate);
 
   @override
-  Stream<QueueTicketEntity?> streamLiveTicket(String queueId) {
-    return remoteDataSource.streamLiveTicket(queueId);
-  }
-
-  @override
-  Stream<List<QueueTicketEntity>> streamTenantActiveQueues(String tenantId) {
-    return remoteDataSource.streamTenantActiveQueues(tenantId);
-  }
-
-  @override
-  Future<void> cancelQueue(String queueId) async {
-    await remoteDataSource.cancelQueue(queueId);
-  }
+  Future<void> cancelTicket(String queueId) =>
+      _remoteDataSource.cancelTicket(queueId);
 }

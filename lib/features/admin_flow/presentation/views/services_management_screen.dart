@@ -2,352 +2,386 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/presentation/widgets/empty_state_view.dart';
 import '../../../../core/presentation/widgets/error_state_view.dart';
+import '../../../../core/services/notification_service.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/date_formatter.dart';
 import '../../domain/entities/admin_service_entity.dart';
 import '../controllers/admin_dashboard_controller.dart';
 
-class ServicesManagementScreen extends ConsumerWidget {
+class ServicesManagementScreen extends ConsumerStatefulWidget {
   final String tenantId;
 
   const ServicesManagementScreen({super.key, required this.tenantId});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final servicesAsync = ref.watch(adminServicesProvider(tenantId));
+  ConsumerState<ServicesManagementScreen> createState() =>
+      _ServicesManagementScreenState();
+}
 
-    return Scaffold(
-      body: servicesAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (err, _) => ErrorStateView(
-          message: 'Gagal memuat daftar layanan: $err',
-          onRetry: () => ref.read(adminServicesProvider(tenantId).notifier).loadServices(),
-        ),
-        data: (services) {
-          if (services.isEmpty) {
-            return EmptyStateView(
-              icon: Icons.design_services_outlined,
-              title: 'Belum Ada Layanan Terdaftar',
-              description: 'Tambahkan layanan pertama toko Anda agar pelanggan dapat memilih layanan saat mengantre.',
-              actionLabel: 'Tambah Layanan',
-              onAction: () => _showServiceFormDialog(context, ref),
-            );
-          }
-
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Katalog Layanan Toko',
-                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                      ),
-                      Text(
-                        '${services.length} layanan terdaftar (${services.where((s) => s.isActive).length} aktif)',
-                        style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                      ),
-                    ],
-                  ),
-                  ElevatedButton.icon(
-                    onPressed: () => _showServiceFormDialog(context, ref),
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('Tambah'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              ...services.map(
-                (service) => Card(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    side: BorderSide(
-                      color: service.isActive ? AppColors.border : Colors.grey.shade300,
-                    ),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(14.0),
-                    child: Row(
-                      children: [
-                        // Kode Prefix Antrean (A, B, C)
-                        Container(
-                          width: 48,
-                          height: 48,
-                          decoration: BoxDecoration(
-                            color: service.isActive
-                                ? AppColors.primaryLight.withAlpha(70)
-                                : Colors.grey.shade200,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Center(
-                            child: Text(
-                              service.prefix,
-                              style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.w900,
-                                color: service.isActive ? AppColors.primary : Colors.grey,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                service.name,
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 15,
-                                  color: service.isActive ? AppColors.textPrimary : Colors.grey,
-                                  decoration: service.isActive ? null : TextDecoration.lineThrough,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Wrap(
-                                spacing: 12,
-                                children: [
-                                  Text(
-                                    'Rp ${service.price.toStringAsFixed(0)}',
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      color: AppColors.primary,
-                                    ),
-                                  ),
-                                  Text(
-                                    '• ${service.durationMinutes} Menit',
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      color: AppColors.textSecondary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        Switch(
-                          value: service.isActive,
-                          onChanged: (val) {
-                            ref
-                                .read(adminServicesProvider(tenantId).notifier)
-                                .toggleServiceActive(service, val);
-                          },
-                        ),
-                        PopupMenuButton<String>(
-                          onSelected: (value) {
-                            if (value == 'edit') {
-                              _showServiceFormDialog(context, ref, existing: service);
-                            } else if (value == 'delete') {
-                              _confirmDelete(context, ref, service);
-                            }
-                          },
-                          itemBuilder: (ctx) => [
-                            const PopupMenuItem(
-                              value: 'edit',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.edit_outlined, size: 18),
-                                  SizedBox(width: 8),
-                                  Text('Edit Layanan'),
-                                ],
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'delete',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.delete_outline, size: 18, color: Colors.red),
-                                  SizedBox(width: 8),
-                                  Text('Hapus Layanan', style: TextStyle(color: Colors.red)),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 70),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  void _showServiceFormDialog(
-    BuildContext context,
-    WidgetRef ref, {
-    AdminServiceEntity? existing,
-  }) {
+class _ServicesManagementScreenState
+    extends ConsumerState<ServicesManagementScreen> {
+  Future<void> _openServiceDialog({AdminServiceEntity? existing}) async {
     final formKey = GlobalKey<FormState>();
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final priceCtrl = TextEditingController(
-      text: existing != null ? existing.price.toStringAsFixed(0) : '',
-    );
+    final prefixCtrl = TextEditingController(text: existing?.prefixCode ?? 'A');
     final durationCtrl = TextEditingController(
-      text: existing != null ? existing.durationMinutes.toString() : '30',
+      text: (existing?.durationMinutes ?? 30).toString(),
     );
-    final prefixCtrl = TextEditingController(text: existing?.prefix ?? 'A');
+    final priceCtrl = TextEditingController(
+      text: (existing?.price ?? 0).toInt().toString(),
+    );
+    bool isActive = existing?.isActive ?? true;
 
-    showDialog(
+    final saved = await showDialog<bool>(
       context: context,
-      builder: (dCtx) => AlertDialog(
-        title: Text(existing == null ? 'Tambah Layanan Baru' : 'Edit Layanan'),
-        content: SingleChildScrollView(
-          child: Form(
-            key: formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Nama Layanan',
-                    hintText: 'Contoh: Potong Rambut Dewasa',
-                  ),
-                  validator: (v) => (v == null || v.trim().isEmpty) ? 'Wajib diisi' : null,
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 2,
-                      child: TextFormField(
-                        controller: priceCtrl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: 'Harga (Rp)',
-                          hintText: '45000',
-                        ),
-                        validator: (v) =>
-                            (double.tryParse(v ?? '') == null) ? 'Nominal tidak valid' : null,
-                      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: Text(
+            existing == null ? 'Tambah Layanan Baru' : 'Ubah Layanan',
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+          content: SingleChildScrollView(
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextFormField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Nama Layanan *',
+                      hintText: 'Contoh: Potong Rambut Dewasa',
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextFormField(
-                        controller: prefixCtrl,
-                        maxLength: 2,
-                        textCapitalization: TextCapitalization.characters,
-                        decoration: const InputDecoration(
-                          labelText: 'Prefix',
-                          hintText: 'A',
-                          counterText: '',
-                        ),
-                        validator: (v) => (v == null || v.trim().isEmpty) ? 'Wajib' : null,
-                      ),
+                    validator: (val) => (val == null || val.trim().isEmpty)
+                        ? 'Nama layanan wajib diisi'
+                        : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: prefixCtrl,
+                    maxLength: 3,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(
+                      labelText: 'Kode Prefix Antrean *',
+                      hintText: 'Misal: A, B, C',
+                      helperText: 'Dipakai untuk nomor antrean, misal A-01',
+                    ),
+                    validator: (val) {
+                      final cleaned = (val ?? '')
+                          .trim()
+                          .replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
+                      if (cleaned.isEmpty) {
+                        return 'Prefix wajib diisi (contoh: A)';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: priceCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Harga (Rp) *',
+                      prefixText: 'Rp ',
+                    ),
+                    validator: (val) {
+                      final parsed = double.tryParse(val?.trim() ?? '');
+                      if (parsed == null || parsed < 0) {
+                        return 'Masukkan nominal harga valid';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: durationCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Estimasi Durasi (Menit) *',
+                    ),
+                    validator: (val) {
+                      final parsed = int.tryParse(val?.trim() ?? '');
+                      if (parsed == null || parsed <= 0) {
+                        return 'Durasi minimal 1 menit';
+                      }
+                      return null;
+                    },
+                  ),
+                  if (existing != null) ...[
+                    const SizedBox(height: 10),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Layanan Aktif'),
+                      value: isActive,
+                      activeThumbColor: AppColors.primaryMaroon,
+                      onChanged: (v) => setModal(() => isActive = v),
                     ),
                   ],
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: durationCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Estimasi Durasi (Menit)',
-                    hintText: '30',
-                  ),
-                  validator: (v) =>
-                      (int.tryParse(v ?? '') == null) ? 'Angka durasi tidak valid' : null,
-                ),
-              ],
+                ],
+              ),
             ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Batal'),
+            ),
+            SizedBox(
+              width: 130,
+              child: ElevatedButton(
+                onPressed: () {
+                  if (formKey.currentState?.validate() == true) {
+                    Navigator.pop(ctx, true);
+                  }
+                },
+                child: const Text('Simpan'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (saved != true || !mounted) return;
+    final ds = ref.read(adminMerchantDataSourceProvider);
+    try {
+      if (existing == null) {
+        await ds.createService(
+          tenantId: widget.tenantId,
+          name: nameCtrl.text,
+          prefixCode: prefixCtrl.text,
+          durationMinutes: int.tryParse(durationCtrl.text.trim()) ?? 30,
+          price: double.tryParse(priceCtrl.text.trim()) ?? 0,
+        );
+      } else {
+        await ds.updateService(
+          serviceId: existing.id,
+          name: nameCtrl.text,
+          prefixCode: prefixCtrl.text,
+          durationMinutes: int.tryParse(durationCtrl.text.trim()) ?? 30,
+          price: double.tryParse(priceCtrl.text.trim()) ?? 0,
+          isActive: isActive,
+        );
+      }
+      if (!mounted) return;
+      ref.invalidate(adminServicesProvider(widget.tenantId));
+      NotificationService.instance.showSuccess(
+        context,
+        'Data layanan berhasil disimpan.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      NotificationService.instance.showError(context, e.toString());
+    }
+  }
+
+  Future<void> _toggleActive(AdminServiceEntity service, bool value) async {
+    try {
+      await ref.read(adminMerchantDataSourceProvider).toggleServiceActive(
+            serviceId: service.id,
+            isActive: value,
+          );
+      if (!mounted) return;
+      ref.invalidate(adminServicesProvider(widget.tenantId));
+      NotificationService.instance.showSuccess(
+        context,
+        value
+            ? 'Layanan "${service.name}" diaktifkan.'
+            : 'Layanan "${service.name}" dinonaktifkan.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      NotificationService.instance.showError(context, e.toString());
+    }
+  }
+
+  Future<void> _deleteService(AdminServiceEntity service) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Layanan?'),
+        content: Text(
+          'Layanan "${service.name}" akan dihapus permanen dari katalog toko Anda.',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dCtx),
+            onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Batal'),
           ),
           ElevatedButton(
-            onPressed: () async {
-              if (!(formKey.currentState?.validate() ?? false)) return;
-
-              final name = nameCtrl.text.trim();
-              final price = double.parse(priceCtrl.text.trim());
-              final duration = int.parse(durationCtrl.text.trim());
-              final prefix = prefixCtrl.text.trim().toUpperCase();
-
-              final notifier = ref.read(adminServicesProvider(tenantId).notifier);
-              if (existing == null) {
-                await notifier.addService(
-                  name: name,
-                  price: price,
-                  durationMinutes: duration,
-                  prefix: prefix,
-                );
-              } else {
-                await notifier.updateService(
-                  existing.copyWith(
-                    name: name,
-                    price: price,
-                    durationMinutes: duration,
-                    prefix: prefix,
-                  ),
-                );
-              }
-              if (dCtx.mounted) Navigator.pop(dCtx);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      existing == null
-                          ? 'Layanan "$name" berhasil ditambahkan.'
-                          : 'Layanan "$name" berhasil diperbarui.',
-                    ),
-                    backgroundColor: Colors.green,
-                  ),
-                );
-              }
-            },
-            child: Text(existing == null ? 'Simpan Layanan' : 'Simpan Perubahan'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _confirmDelete(
-    BuildContext context,
-    WidgetRef ref,
-    AdminServiceEntity service,
-  ) {
-    showDialog(
-      context: context,
-      builder: (dCtx) => AlertDialog(
-        title: const Text('Hapus Layanan'),
-        content: Text('Apakah Anda yakin ingin menghapus layanan "${service.name}"?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dCtx),
-            child: const Text('Batal'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () async {
-              await ref
-                  .read(adminServicesProvider(tenantId).notifier)
-                  .deleteService(service.id);
-              if (dCtx.mounted) Navigator.pop(dCtx);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Layanan "${service.name}" dihapus.')),
-                );
-              }
-            },
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.error),
+            onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Hapus'),
           ),
         ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    try {
+      await ref.read(adminMerchantDataSourceProvider).deleteService(service.id);
+      if (!mounted) return;
+      ref.invalidate(adminServicesProvider(widget.tenantId));
+      NotificationService.instance.showSuccess(
+        context,
+        'Layanan "${service.name}" dihapus.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      NotificationService.instance.showError(context, e.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final servicesAsync = ref.watch(adminServicesProvider(widget.tenantId));
+
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 820),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 10,
+                children: [
+                  const Text(
+                    'Katalog Layanan Toko',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                  ),
+                  SizedBox(
+                    width: 175,
+                    child: ElevatedButton.icon(
+                      onPressed: () => _openServiceDialog(),
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('Tambah Layanan'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Expanded(
+                child: servicesAsync.when(
+                  loading: () => const Center(
+                    child: CircularProgressIndicator(
+                      color: AppColors.primaryMaroon,
+                    ),
+                  ),
+                  error: (err, _) => ErrorStateView(
+                    message: err.toString(),
+                    onRetry: () =>
+                        ref.invalidate(adminServicesProvider(widget.tenantId)),
+                  ),
+                  data: (services) {
+                    if (services.isEmpty) {
+                      return const EmptyStateView(
+                        icon: Icons.design_services_outlined,
+                        title: 'Belum Ada Layanan',
+                        subtitle:
+                            'Tambahkan layanan pertama agar pelanggan dapat memilih layanan saat mengambil antrean.',
+                      );
+                    }
+                    return RefreshIndicator(
+                      color: AppColors.primaryMaroon,
+                      onRefresh: () async =>
+                          ref.invalidate(adminServicesProvider(widget.tenantId)),
+                      child: ListView.separated(
+                        padding: const EdgeInsets.only(bottom: 24),
+                        itemCount: services.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (ctx, idx) {
+                          final item = services[idx];
+                          return Card(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 44,
+                                    height: 44,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: item.isActive
+                                          ? AppColors.softMaroon
+                                          : AppColors.background,
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Text(
+                                      item.prefixCode,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w900,
+                                        fontSize: 16,
+                                        color: item.isActive
+                                            ? AppColors.primaryMaroon
+                                            : AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          item.name,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 15,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${item.durationMinutes} menit • ${DateFormatter.formatRupiah(item.price)}',
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            color: AppColors.textSecondary,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Switch(
+                                    value: item.isActive,
+                                    activeThumbColor: AppColors.primaryMaroon,
+                                    onChanged: (val) =>
+                                        _toggleActive(item, val),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Ubah Layanan',
+                                    icon: const Icon(Icons.edit_outlined),
+                                    onPressed: () =>
+                                        _openServiceDialog(existing: item),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Hapus Layanan',
+                                    icon: const Icon(
+                                      Icons.delete_outline,
+                                      color: AppColors.error,
+                                    ),
+                                    onPressed: () => _deleteService(item),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

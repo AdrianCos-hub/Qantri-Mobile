@@ -1,0 +1,5 @@
+{
+  "name": "Qantri - Sistem Antrean Digital",
+  "description": "Smart Realtime Queue & SaaS Merchant POS — Antre Lebih Mudah, Layanan Lebih Teratur.",
+  "requestFramePermissions": ["camera"]
+}

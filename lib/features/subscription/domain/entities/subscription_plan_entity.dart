@@ -1,6 +1,6 @@
 class SubscriptionPlanEntity {
   final String id;
-  final String name; // 'Basic', 'Standard', 'Premium'
+  final String name;
   final double price;
   final int maxMonthlyQueues;
   final int maxDevices;
@@ -19,6 +19,5 @@ class SubscriptionPlanEntity {
     this.description,
   });
 
-  bool get isUnlimitedQueues =>
-      maxMonthlyQueues < 0 || maxMonthlyQueues >= 99999;
+  bool get isUnlimited => maxMonthlyQueues <= 0;
 }

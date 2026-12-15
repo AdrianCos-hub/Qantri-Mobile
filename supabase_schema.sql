@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS public.services (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL REFERENCES public.tenants(id) ON DELETE CASCADE,
     name VARCHAR(100) NOT NULL,
+    prefix_code VARCHAR(5) DEFAULT 'A' NOT NULL,
     duration_minutes INT NOT NULL DEFAULT 30,
     price DECIMAL(10,2) NOT NULL DEFAULT 0.00,
     is_active BOOLEAN DEFAULT true NOT NULL,
@@ -99,10 +100,12 @@ CREATE TABLE IF NOT EXISTS public.tenant_subscriptions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL REFERENCES public.tenants(id) ON DELETE CASCADE,
     plan_id UUID NOT NULL REFERENCES public.subscription_plans(id),
-    status VARCHAR(20) DEFAULT 'trial' NOT NULL CHECK (status IN ('trial', 'active', 'expired', 'pending_approval')),
+    status VARCHAR(24) DEFAULT 'trial' NOT NULL CHECK (status IN ('trial', 'active', 'expired', 'pending_approval', 'pending_verification', 'rejected')),
     starts_at TIMESTAMPTZ NOT NULL,
     ends_at TIMESTAMPTZ NOT NULL,
     payment_proof_url TEXT,
+    rejection_reason TEXT,
+    quota_reset_at TIMESTAMPTZ,
     notes TEXT,
     created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT now() NOT NULL
@@ -123,10 +126,11 @@ CREATE TABLE IF NOT EXISTS public.queues (
     queue_date DATE NOT NULL DEFAULT CURRENT_DATE,
     booking_time TIMESTAMPTZ, -- Diisi jika tipe == 'booking'
     type VARCHAR(20) DEFAULT 'live' NOT NULL CHECK (type IN ('live', 'booking')),
-    status VARCHAR(20) DEFAULT 'waiting' NOT NULL CHECK (status IN ('waiting', 'calling', 'serving', 'completed', 'skipped', 'cancelled')),
+    status VARCHAR(20) DEFAULT 'waiting' NOT NULL CHECK (status IN ('waiting', 'calling', 'called', 'serving', 'completed', 'skipped', 'cancelled')),
     recall_count INT DEFAULT 0 NOT NULL,
     called_at TIMESTAMPTZ,
     serving_at TIMESTAMPTZ,
+    skipped_at TIMESTAMPTZ,
     completed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
     CONSTRAINT uq_tenant_date_number UNIQUE (tenant_id, queue_date, queue_number)
@@ -191,7 +195,7 @@ BEGIN
         WHERE customer_id = NEW.customer_id
           AND tenant_id = NEW.tenant_id
           AND queue_date = NEW.queue_date
-          AND status IN ('waiting', 'calling', 'serving');
+          AND status IN ('waiting', 'calling', 'called', 'serving');
 
         IF v_active_count > 0 THEN
             RAISE EXCEPTION 'Pelanggan sudah memiliki antrean aktif pada tenant ini hari ini.'
@@ -286,7 +290,17 @@ CREATE POLICY "Public read for active tenants"
 ON public.tenants FOR SELECT
 USING (is_active = true);
 
--- Admin tenant dapat melihat dan mengubah profil tokonya sendiri
+-- Admin tenant dapat melihat, mendaftarkan, dan mengubah profil tokonya sendiri
+DROP POLICY IF EXISTS "Admin can read own tenant" ON public.tenants;
+CREATE POLICY "Admin can read own tenant"
+ON public.tenants FOR SELECT
+USING (id = public.fn_current_tenant_id());
+
+DROP POLICY IF EXISTS "Admin can insert own tenant" ON public.tenants;
+CREATE POLICY "Admin can insert own tenant"
+ON public.tenants FOR INSERT
+WITH CHECK (public.fn_current_role() = 'admin');
+
 DROP POLICY IF EXISTS "Admin can update own tenant" ON public.tenants;
 CREATE POLICY "Admin can update own tenant"
 ON public.tenants FOR UPDATE
@@ -317,6 +331,11 @@ CREATE POLICY "Public read services"
 ON public.services FOR SELECT
 USING (is_active = true);
 
+DROP POLICY IF EXISTS "Admin can read all own services" ON public.services;
+CREATE POLICY "Admin can read all own services"
+ON public.services FOR SELECT
+USING (tenant_id = public.fn_current_tenant_id());
+
 DROP POLICY IF EXISTS "Admin can manage own services" ON public.services;
 CREATE POLICY "Admin can manage own services"
 ON public.services FOR ALL
@@ -330,10 +349,21 @@ CREATE POLICY "Public read subscription plans"
 ON public.subscription_plans FOR SELECT
 USING (true);
 
+DROP POLICY IF EXISTS "Superadmin manage subscription plans" ON public.subscription_plans;
+CREATE POLICY "Superadmin manage subscription plans"
+ON public.subscription_plans FOR ALL
+USING (public.fn_current_role() = 'superadmin')
+WITH CHECK (public.fn_current_role() = 'superadmin');
+
 DROP POLICY IF EXISTS "Admin can view own subscription" ON public.tenant_subscriptions;
 CREATE POLICY "Admin can view own subscription"
 ON public.tenant_subscriptions FOR SELECT
 USING (tenant_id = public.fn_current_tenant_id());
+
+DROP POLICY IF EXISTS "Admin can insert own subscription" ON public.tenant_subscriptions;
+CREATE POLICY "Admin can insert own subscription"
+ON public.tenant_subscriptions FOR INSERT
+WITH CHECK (tenant_id = public.fn_current_tenant_id());
 
 DROP POLICY IF EXISTS "Admin can upload payment proof" ON public.tenant_subscriptions;
 CREATE POLICY "Admin can upload payment proof"
@@ -385,7 +415,58 @@ USING (tenant_id = public.fn_current_tenant_id())
 WITH CHECK (tenant_id = public.fn_current_tenant_id());
 
 -- ==============================================================================
--- 12. DATA AWAL (SEED DATA: SUBSCRIPTION PLANS)
+-- 12. TABEL PENGATURAN PLATFORM & QRIS STATIS RESMI (PLATFORM SETTINGS)
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.platform_settings (
+    id TEXT PRIMARY KEY DEFAULT 'default',
+    qris_image_url TEXT,
+    qris_merchant_name VARCHAR(150) DEFAULT 'QANTRI OFFICIAL' NOT NULL,
+    qris_nmid VARCHAR(60) DEFAULT 'ID1020039485712' NOT NULL,
+    bank_account_info TEXT DEFAULT 'BCA 8820192831 a.n. PT Qantri Digital Nusantara' NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public.platform_settings ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Public read platform settings" ON public.platform_settings;
+CREATE POLICY "Public read platform settings"
+ON public.platform_settings FOR SELECT
+USING (true);
+
+DROP POLICY IF EXISTS "Superadmin manage platform settings" ON public.platform_settings;
+CREATE POLICY "Superadmin manage platform settings"
+ON public.platform_settings FOR ALL
+USING (public.fn_current_role() = 'superadmin')
+WITH CHECK (public.fn_current_role() = 'superadmin');
+
+-- ==============================================================================
+-- 13. BUCKET SUPABASE STORAGE (PLATFORM ASSETS & PAYMENT PROOFS)
+-- ==============================================================================
+INSERT INTO storage.buckets (id, name, public)
+VALUES
+    ('platform_assets', 'platform_assets', true),
+    ('payment_proofs', 'payment_proofs', true),
+    ('payment-proofs', 'payment-proofs', true)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Public read platform assets" ON storage.objects;
+CREATE POLICY "Public read platform assets"
+ON storage.objects FOR SELECT
+USING (bucket_id IN ('platform_assets', 'payment_proofs', 'payment-proofs'));
+
+DROP POLICY IF EXISTS "Superadmin upload platform assets" ON storage.objects;
+CREATE POLICY "Superadmin upload platform assets"
+ON storage.objects FOR ALL
+USING (bucket_id = 'platform_assets' AND public.fn_current_role() = 'superadmin')
+WITH CHECK (bucket_id = 'platform_assets' AND public.fn_current_role() = 'superadmin');
+
+DROP POLICY IF EXISTS "Authenticated upload payment proofs" ON storage.objects;
+CREATE POLICY "Authenticated upload payment proofs"
+ON storage.objects FOR INSERT
+WITH CHECK (bucket_id IN ('payment_proofs', 'payment-proofs') AND auth.role() = 'authenticated');
+
+-- ==============================================================================
+-- 14. DATA AWAL (SEED DATA: SUBSCRIPTION PLANS & PLATFORM SETTINGS)
 -- ==============================================================================
 INSERT INTO public.subscription_plans (name, price, max_monthly_queues, max_devices, has_printer_support, has_wa_gateway, description)
 VALUES 
@@ -393,4 +474,7 @@ VALUES
     ('Standard', 100000.00, 1500, 3, true, false, 'Paket Standar: Maks. 1500 antrean/bulan, 3 device admin, Bluetooth printer support, Live Queue & Booking.'),
     ('Premium', 200000.00, -1, 999, true, true, 'Paket Premium: Unlimited antrean, Unlimited device, Multi-outlet, Bluetooth printer, FCM + WA Gateway.')
 ON CONFLICT (name) DO NOTHING;
-    
+
+INSERT INTO public.platform_settings (id, qris_merchant_name, qris_nmid, bank_account_info)
+VALUES ('default', 'QANTRI OFFICIAL', 'ID1020039485712', 'BCA 8820192831 a.n. PT Qantri Digital Nusantara')
+ON CONFLICT (id) DO NOTHING;

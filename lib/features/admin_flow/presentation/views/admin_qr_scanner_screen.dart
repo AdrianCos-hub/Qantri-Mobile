@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import '../../../../core/services/notification_service.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/date_formatter.dart';
+import '../../../customer_flow/presentation/widgets/queue_status_badge.dart';
+import '../../domain/entities/admin_queue_entity.dart';
 import '../controllers/admin_dashboard_controller.dart';
 
 class AdminQrScannerScreen extends ConsumerStatefulWidget {
@@ -10,232 +15,233 @@ class AdminQrScannerScreen extends ConsumerStatefulWidget {
   const AdminQrScannerScreen({super.key, required this.tenantId});
 
   @override
-  ConsumerState<AdminQrScannerScreen> createState() => _AdminQrScannerScreenState();
+  ConsumerState<AdminQrScannerScreen> createState() =>
+      _AdminQrScannerScreenState();
 }
 
 class _AdminQrScannerScreenState extends ConsumerState<AdminQrScannerScreen> {
-  final MobileScannerController _scannerController = MobileScannerController();
-  final TextEditingController _manualCodeController = TextEditingController();
-  bool _isProcessing = false;
+  final TextEditingController _codeCtrl = TextEditingController();
+  late final MobileScannerController _scannerCtrl;
+  AdminQueueEntity? _verifiedTicket;
+  bool _loading = false;
+  bool _torchOn = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scannerCtrl = MobileScannerController(
+      detectionSpeed: DetectionSpeed.noDuplicates,
+      formats: const [BarcodeFormat.qrCode],
+    );
+  }
 
   @override
   void dispose() {
-    _scannerController.dispose();
-    _manualCodeController.dispose();
+    _codeCtrl.dispose();
+    _scannerCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _verifyTicket(String code) async {
-    if (_isProcessing || code.trim().isEmpty) return;
-    setState(() => _isProcessing = true);
-
+  Future<void> _lookupCode(String rawCode) async {
+    final code = rawCode.trim();
+    if (code.isEmpty || _loading) return;
+    setState(() => _loading = true);
     try {
-      final controller = ref.read(adminDashboardControllerProvider.notifier);
-      final queue = await controller.verifyQueueByQr(widget.tenantId, code.trim());
-
+      final ticket = await ref
+          .read(adminQueueRepositoryProvider)
+          .verifyTicketByCode(tenantId: widget.tenantId, code: code);
       if (!mounted) return;
-
-      if (queue == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Tiket "$code" tidak ditemukan pada antrean hari ini.'),
-            backgroundColor: Colors.red,
-          ),
+      setState(() => _verifiedTicket = ticket);
+      if (ticket == null) {
+        NotificationService.instance.showWarning(
+          context,
+          'Tiket "$code" tidak ditemukan pada antrean hari ini.',
         );
-        setState(() => _isProcessing = false);
-        return;
       }
-
-      await showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Row(
-            children: [
-              Icon(Icons.verified, color: Colors.green),
-              SizedBox(width: 8),
-              Text('Tiket Antrean Valid'),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Text(
-                  queue.formattedQueueNumber,
-                  style: const TextStyle(
-                    fontSize: 42,
-                    fontWeight: FontWeight.w900,
-                    color: AppColors.primary,
-                  ),
-                ),
-              ),
-              const Divider(),
-              Text('Pelanggan: ${queue.customerName}',
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
-              Text('No. HP: ${queue.customerPhone}'),
-              Text('Layanan: ${queue.serviceName ?? "Layanan Umum"}'),
-              Text('Status Saat Ini: ${queue.status.toUpperCase()}'),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Tutup'),
-            ),
-            if (queue.status == 'waiting' || queue.status == 'calling' || queue.status == 'skipped')
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
-                onPressed: () async {
-                  await controller.startServing(queue.id);
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Tiket ${queue.formattedQueueNumber} (${queue.customerName}) terverifikasi & mulai dilayani!',
-                        ),
-                        backgroundColor: Colors.green,
-                      ),
-                    );
-                    Navigator.pop(context);
-                  }
-                },
-                icon: const Icon(Icons.check_circle_outline),
-                label: const Text('Verifikasi & Layani'),
-              ),
-          ],
-        ),
-      );
+    } catch (e) {
+      if (!mounted) return;
+      NotificationService.instance.showError(context, e.toString());
     } finally {
-      if (mounted) setState(() => _isProcessing = false);
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _verifyAndServe() async {
+    final ticket = _verifiedTicket;
+    if (ticket == null) return;
+    setState(() => _loading = true);
+    try {
+      await ref
+          .read(adminQueueRepositoryProvider)
+          .startServingQueue(ticket.id);
+      if (!mounted) return;
+      NotificationService.instance.showSuccess(
+        context,
+        'Tiket ${DateFormatter.formatQueueNumber(ticket.queueNumber)} diverifikasi & mulai dilayani.',
+      );
+      context.pop();
+    } catch (e) {
+      if (!mounted) return;
+      NotificationService.instance.showError(context, e.toString());
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Colors.black,
       appBar: AppBar(
-        title: const Text('Scan QR Tiket Pelanggan'),
+        title: const Text('Verifikasi QR Tiket Pelanggan'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.flash_on),
-            tooltip: 'Senter',
-            onPressed: () => _scannerController.toggleTorch(),
+            tooltip: 'Lampu Flash',
+            icon: Icon(_torchOn ? Icons.flash_on : Icons.flash_off),
+            onPressed: () async {
+              await _scannerCtrl.toggleTorch();
+              if (mounted) setState(() => _torchOn = !_torchOn);
+            },
+          ),
+          IconButton(
+            tooltip: 'Ganti Kamera',
+            icon: const Icon(Icons.cameraswitch_outlined),
+            onPressed: () => _scannerCtrl.switchCamera(),
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Expanded(
-            flex: 3,
-            child: Stack(
-              children: [
-                MobileScanner(
-                  controller: _scannerController,
-                  onDetect: (capture) {
-                    final barcodes = capture.barcodes;
-                    if (barcodes.isNotEmpty && barcodes.first.rawValue != null) {
-                      _verifyTicket(barcodes.first.rawValue!);
-                    }
-                  },
-                  errorBuilder: (context, error, child) {
-                    return Container(
-                      color: Colors.black87,
-                      padding: const EdgeInsets.all(24),
-                      child: const Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.videocam_off, color: Colors.white54, size: 54),
-                            SizedBox(height: 12),
-                            Text(
-                              'Kamera tidak aktif di perangkat/browser ini.\nGunakan verifikasi kode tiket manual di bawah untuk testing.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(color: Colors.white70, fontSize: 13),
-                            ),
-                          ],
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  MobileScanner(
+                    controller: _scannerCtrl,
+                    onDetect: (capture) {
+                      for (final barcode in capture.barcodes) {
+                        final val = barcode.rawValue;
+                        if (val != null && val.isNotEmpty) {
+                          _lookupCode(val);
+                          break;
+                        }
+                      }
+                    },
+                    errorBuilder: (_, error, _) => Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          'Kamera tidak aktif (${error.errorCode.name}). Masukkan nomor antrean (misal A-01) atau ID tiket di bawah.',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.white70),
                         ),
                       ),
-                    );
-                  },
-                ),
-                // Scanner Overlay Box
-                Center(
-                  child: Container(
-                    width: 230,
-                    height: 230,
-                    decoration: BoxDecoration(
-                      border: Border.all(color: AppColors.primary, width: 3),
-                      borderRadius: BorderRadius.circular(18),
                     ),
                   ),
-                ),
-              ],
-            ),
-          ),
-          // Manual / Demo Verification Panel
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withAlpha(15),
-                  blurRadius: 8,
-                  offset: const Offset(0, -2),
-                ),
-              ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Verifikasi Manual / Simulasi Kode Tiket',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _manualCodeController,
-                        decoration: const InputDecoration(
-                          hintText: 'Masukkan Nomor (mis. A-03) atau ID Tiket',
-                          isDense: true,
-                          border: OutlineInputBorder(),
+                  IgnorePointer(
+                    child: Container(
+                      width: 230,
+                      height: 230,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: AppColors.secondaryGold,
+                          width: 3,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    ElevatedButton(
-                      onPressed: _isProcessing
-                          ? null
-                          : () => _verifyTicket(_manualCodeController.text),
-                      child: const Text('Cek'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    ActionChip(
-                      avatar: const Icon(Icons.qr_code, size: 16),
-                      label: const Text('Simulasi Scan A-03'),
-                      onPressed: () => _verifyTicket('A-03'),
-                    ),
-                    ActionChip(
-                      avatar: const Icon(Icons.qr_code, size: 16),
-                      label: const Text('Simulasi Scan A-04'),
-                      onPressed: () => _verifyTicket('A-04'),
-                    ),
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+            Container(
+              color: Colors.white,
+              padding: const EdgeInsets.all(16),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 500),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _codeCtrl,
+                              decoration: const InputDecoration(
+                                hintText: 'Masukkan nomor (A-01) atau UUID tiket',
+                              ),
+                              onSubmitted: _lookupCode,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          SizedBox(
+                            width: 96,
+                            child: ElevatedButton(
+                              onPressed: _loading
+                                  ? null
+                                  : () => _lookupCode(_codeCtrl.text),
+                              child: const Text('Cek'),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_verifiedTicket != null) ...[
+                        const SizedBox(height: 12),
+                        Card(
+                          color: AppColors.softGold.withValues(alpha: 0.45),
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      DateFormatter.formatQueueNumber(
+                                        _verifiedTicket!.queueNumber,
+                                      ),
+                                      style: const TextStyle(
+                                        fontSize: 22,
+                                        fontWeight: FontWeight.w900,
+                                        color: AppColors.primaryMaroon,
+                                      ),
+                                    ),
+                                    QueueStatusBadge(
+                                      status: _verifiedTicket!.status,
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  _verifiedTicket!.customerName,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                ElevatedButton.icon(
+                                  onPressed: _loading ? null : _verifyAndServe,
+                                  icon: const Icon(Icons.verified_user),
+                                  label:
+                                      const Text('Verifikasi & Mulai Layani'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

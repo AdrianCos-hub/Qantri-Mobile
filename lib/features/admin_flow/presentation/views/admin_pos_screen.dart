@@ -1,13 +1,5 @@
-import 'package:flutter/material.dart';
-import 'admin_dashboard_screen.dart';
+import 'live_queue_pos_screen.dart';
 
-class AdminPosScreen extends StatelessWidget {
-  final String tenantId;
+export 'live_queue_pos_screen.dart';
 
-  const AdminPosScreen({super.key, required this.tenantId});
-
-  @override
-  Widget build(BuildContext context) {
-    return AdminDashboardScreen(tenantId: tenantId);
-  }
-}
+typedef AdminPosScreen = LiveQueuePosScreen;

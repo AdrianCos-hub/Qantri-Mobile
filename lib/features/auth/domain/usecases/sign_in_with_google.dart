@@ -2,11 +2,11 @@ import '../entities/user_entity.dart';
 import '../repositories/auth_repository.dart';
 
 class SignInWithGoogle {
-  final AuthRepository repository;
-  const SignInWithGoogle(this.repository);
+  final AuthRepository _repository;
 
-  Future<UserEntity> call() async {
-    return await repository.signInWithGoogle();
+  SignInWithGoogle(this._repository);
+
+  Future<UserEntity?> call() {
+    return _repository.signInWithGoogle();
   }
 }
-

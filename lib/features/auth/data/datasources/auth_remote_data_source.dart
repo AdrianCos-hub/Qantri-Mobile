@@ -4,314 +4,401 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/constants/app_constants.dart';
 import '../../../../core/errors/exceptions.dart';
+import '../../../../core/services/supabase_service.dart';
+import '../../domain/repositories/auth_repository.dart';
 import '../models/user_model.dart';
 
-abstract class AuthRemoteDataSource {
-  Future<UserModel?> getCurrentUser();
-  Future<UserModel?> signInWithGoogle();
-  Future<UserModel> signInWithEmailPassword(String email, String password);
-  Future<UserModel?> signUpCustomer({
-    required String email,
-    required String password,
-    required String fullName,
-    String? phone,
-  });
-  Future<UserModel?> signUpPartnerMerchant({
-    required String email,
-    required String password,
-    required String fullName,
-    required String storeName,
-    required String businessType,
-    String? phone,
-  });
-  Future<String?> getActiveCustomerTicketId();
-  Future<void> signOut();
-  Stream<UserModel?> authStateChanges();
-}
+class AuthRemoteDataSource {
+  final SupabaseClient _client;
 
-class AuthRemoteDataSourceImpl implements AuthRemoteDataSource {
-  final SupabaseClient supabaseClient;
+  AuthRemoteDataSource({SupabaseClient? client})
+      : _client = client ?? SupabaseService.instance.client;
 
-  AuthRemoteDataSourceImpl(this.supabaseClient);
+  Stream<AuthState> get onAuthStateChange => _client.auth.onAuthStateChange;
 
-  @override
-  Future<UserModel?> getCurrentUser() async {
-    final user = supabaseClient.auth.currentUser;
-    if (user == null) return null;
-
-    final profile = await supabaseClient
-        .from('profiles')
-        .select()
-        .eq('id', user.id)
-        .maybeSingle();
-
-    if (profile == null) {
-      return UserModel(
-        id: user.id,
-        email: user.email ?? '',
-        fullName: (user.userMetadata?['full_name'] ?? '').toString(),
-        phone: user.userMetadata?['phone']?.toString(),
-        avatarUrl: user.userMetadata?['avatar_url']?.toString(),
-        role: (user.userMetadata?['role'] ?? 'customer').toString(),
-      );
-    }
-    return UserModel.fromJson(profile);
+  Future<UserModel?> getCurrentUserProfile() async {
+    final authUser = _client.auth.currentUser;
+    if (authUser == null) return null;
+    return fetchOrSyncProfile(authUser);
   }
 
-  @override
-  Future<UserModel?> signInWithGoogle() async {
-    try {
-      final webClientId = AppConstants.googleWebClientId;
+  String _slugify(String raw) {
+    final base = raw
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    if (base.isEmpty) return 'toko-qantri';
+    return base.length > 72 ? base.substring(0, 72) : base;
+  }
 
-      if (kIsWeb || webClientId.isEmpty || webClientId.contains('YOUR_GOOGLE')) {
-        // Gunakan Supabase OAuth langsung (mendukung Web & Mobile tanpa konfigurasi Web Client ID lokal)
-        await supabaseClient.auth.signInWithOAuth(
-          OAuthProvider.google,
-          redirectTo: kIsWeb ? null : 'io.supabase.qantri://login-callback/',
-        );
-        return await getCurrentUser();
+  Future<String> _generateUniqueSlug(String storeName) async {
+    final base = _slugify(storeName);
+    var candidate = base;
+    final rng = Random.secure();
+
+    for (var attempt = 0; attempt < 6; attempt++) {
+      final existing = await _client
+          .from('tenants')
+          .select('id')
+          .eq('slug', candidate)
+          .maybeSingle();
+      if (existing == null) return candidate;
+      final suffix = List.generate(
+        4,
+        (_) => rng.nextInt(16).toRadixString(16),
+      ).join();
+      candidate = '$base-$suffix';
+    }
+    return '$base-${DateTime.now().millisecondsSinceEpoch % 100000}';
+  }
+
+  Future<String> _provisionTenantForAdmin({
+    required String userId,
+    required String storeName,
+    String? storePhone,
+    String businessType = 'Umum',
+  }) async {
+    final trimmedName = storeName.trim();
+    final trimmedPhone = storePhone?.trim();
+    final trimmedType =
+        businessType.trim().isEmpty ? 'Umum' : businessType.trim();
+
+    // 1. Utamakan RPC atomik SECURITY DEFINER di Supabase jika sudah dimigrasi
+    try {
+      final rpcResult = await _client.rpc(
+        'fn_onboard_merchant_admin',
+        params: {
+          'p_store_name': trimmedName,
+          'p_store_phone': trimmedPhone,
+          'p_business_type': trimmedType,
+        },
+      );
+      if (rpcResult != null && rpcResult.toString().isNotEmpty) {
+        return rpcResult.toString();
+      }
+    } catch (_) {
+      // Lanjut ke alur client langsung jika RPC belum dijalankan di SQL Editor
+    }
+
+    // 2. Buat baris toko baru di public.tenants dengan slug unik otomatis
+    final uniqueSlug = await _generateUniqueSlug(trimmedName);
+    final tenantRow = await _client
+        .from('tenants')
+        .insert({
+          'name': trimmedName,
+          'slug': uniqueSlug,
+          'business_type': trimmedType,
+          if (trimmedPhone != null && trimmedPhone.isNotEmpty)
+            'phone': trimmedPhone,
+          'is_active': true,
+        })
+        .select('id')
+        .single();
+
+    final tenantId = tenantRow['id'].toString();
+
+    // 3. Kaitkan tenant_id & nomor telepon pada tabel public.profiles
+    await _client.from('profiles').update({
+      'role': 'admin',
+      'tenant_id': tenantId,
+      if (trimmedPhone != null && trimmedPhone.isNotEmpty)
+        'phone': trimmedPhone,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    }).eq('id', userId);
+
+    // 4. Buat 7 hari jam operasional default
+    final hours = List.generate(
+      7,
+      (i) => {
+        'tenant_id': tenantId,
+        'day_of_week': i + 1,
+        'open_time': '08:00:00',
+        'close_time': '21:00:00',
+        'cutoff_time': '20:30:00',
+        'is_closed': false,
+      },
+    );
+    await _client.from('operating_hours').insert(hours);
+
+    // 5. Buat langganan awal status 'trial' 7 hari
+    var planRow = await _client
+        .from('subscription_plans')
+        .select('id')
+        .eq('name', 'Standard')
+        .maybeSingle();
+
+    planRow ??= await _client
+        .from('subscription_plans')
+        .select('id')
+        .order('price', ascending: true)
+        .limit(1)
+        .maybeSingle();
+
+    if (planRow != null) {
+      final now = DateTime.now().toUtc();
+      await _client.from('tenant_subscriptions').insert({
+        'tenant_id': tenantId,
+        'plan_id': planRow['id'].toString(),
+        'status': 'trial',
+        'starts_at': now.toIso8601String(),
+        'ends_at': now.add(const Duration(days: 7)).toIso8601String(),
+      });
+    }
+
+    return tenantId;
+  }
+
+  Future<UserModel> fetchOrSyncProfile(
+    User authUser, {
+    String? requestedSignUpRole,
+    String? requestedFullName,
+    String? requestedStoreName,
+    String? requestedStorePhone,
+    String? requestedBusinessType,
+  }) async {
+    try {
+      Map<String, dynamic>? row = await _client
+          .from('profiles')
+          .select('id, email, full_name, phone, avatar_url, role, tenant_id')
+          .eq('id', authUser.id)
+          .maybeSingle();
+
+      final meta = authUser.userMetadata ?? const <String, dynamic>{};
+      final metaFullName = requestedFullName ??
+          meta['full_name']?.toString() ??
+          meta['name']?.toString();
+      final metaAvatar =
+          meta['avatar_url']?.toString() ?? meta['picture']?.toString();
+      final metaStoreName =
+          requestedStoreName ?? meta['store_name']?.toString();
+      final metaStorePhone =
+          requestedStorePhone ?? meta['store_phone']?.toString();
+      final metaBusinessType =
+          requestedBusinessType ?? meta['business_type']?.toString() ?? 'Umum';
+
+      // Hanya role 'customer' atau 'admin' yang boleh berasal dari pendaftaran klien.
+      final safeMetaRole =
+          (requestedSignUpRole ?? meta['role']?.toString()) == 'admin'
+              ? 'admin'
+              : 'customer';
+
+      if (row == null) {
+        final insertPayload = {
+          'id': authUser.id,
+          'email': authUser.email,
+          'full_name': metaFullName ?? '',
+          if (metaStorePhone != null && metaStorePhone.trim().isNotEmpty)
+            'phone': metaStorePhone.trim(),
+          'avatar_url': metaAvatar ?? '',
+          'role': safeMetaRole,
+        };
+        row = await _client
+            .from('profiles')
+            .upsert(insertPayload)
+            .select('id, email, full_name, phone, avatar_url, role, tenant_id')
+            .single();
+      } else if (safeMetaRole == 'admin' &&
+          row['role']?.toString() == 'customer') {
+        row = await _client
+            .from('profiles')
+            .update({
+              'role': 'admin',
+              if (metaFullName != null && metaFullName.isNotEmpty)
+                'full_name': metaFullName,
+              if (metaStorePhone != null && metaStorePhone.trim().isNotEmpty)
+                'phone': metaStorePhone.trim(),
+            })
+            .eq('id', authUser.id)
+            .select('id, email, full_name, phone, avatar_url, role, tenant_id')
+            .single();
       }
 
-      final GoogleSignIn googleSignIn = GoogleSignIn(serverClientId: webClientId);
+      // Jika akun admin baru belum tertaut ke tenant tetapi punya nama toko, buatkan otomatis
+      final currentRole = row['role']?.toString() ?? 'customer';
+      final currentTenantId = row['tenant_id']?.toString();
+      if (currentRole == 'admin' &&
+          (currentTenantId == null || currentTenantId.isEmpty) &&
+          metaStoreName != null &&
+          metaStoreName.trim().length >= 2) {
+        await _provisionTenantForAdmin(
+          userId: authUser.id,
+          storeName: metaStoreName,
+          storePhone: metaStorePhone,
+          businessType: metaBusinessType,
+        );
+        row = await _client
+            .from('profiles')
+            .select('id, email, full_name, phone, avatar_url, role, tenant_id')
+            .eq('id', authUser.id)
+            .single();
+      }
+
+      return UserModel.fromJson(row);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memuat profil pengguna: ${e.message}');
+    } catch (e) {
+      if (e is AppException) rethrow;
+      throw ServerAppException('Gagal memuat profil pengguna: $e');
+    }
+  }
+
+  Future<UserModel> signInWithEmail({
+    required String email,
+    required String password,
+  }) async {
+    try {
+      final response = await _client.auth.signInWithPassword(
+        email: email.trim(),
+        password: password,
+      );
+      final user = response.user;
+      if (user == null) {
+        throw const AuthAppException('Login gagal. Periksa kembali akun Anda.');
+      }
+      return await fetchOrSyncProfile(user);
+    } on AuthException catch (e) {
+      throw AuthAppException(e.message, code: e.statusCode);
+    } catch (e) {
+      if (e is AppException) rethrow;
+      throw AuthAppException('Gagal masuk dengan email: $e');
+    }
+  }
+
+  Future<SignUpOutcome> signUpWithEmail({
+    required String email,
+    required String password,
+    required String fullName,
+    required String role,
+    String? storeName,
+    String? storePhone,
+    String? businessType,
+  }) async {
+    final safeRole = role == 'admin' ? 'admin' : 'customer';
+    final cleanStoreName = storeName?.trim();
+    final cleanStorePhone = storePhone?.trim();
+    final cleanBusinessType = businessType?.trim();
+
+    if (safeRole == 'admin') {
+      if (cleanStoreName == null || cleanStoreName.length < 2) {
+        throw const ValidationAppException(
+          'Nama Toko / Usaha minimal 2 karakter.',
+        );
+      }
+      if (cleanStorePhone == null || cleanStorePhone.length < 8) {
+        throw const ValidationAppException(
+          'Nomor WhatsApp Toko wajib diisi (minimal 8 digit).',
+        );
+      }
+    }
+
+    try {
+      final response = await _client.auth.signUp(
+        email: email.trim(),
+        password: password,
+        data: {
+          'full_name': fullName.trim(),
+          'role': safeRole,
+          if (safeRole == 'admin' && cleanStoreName != null)
+            'store_name': cleanStoreName,
+          if (safeRole == 'admin' && cleanStorePhone != null)
+            'store_phone': cleanStorePhone,
+          if (safeRole == 'admin' &&
+              cleanBusinessType != null &&
+              cleanBusinessType.isNotEmpty)
+            'business_type': cleanBusinessType,
+        },
+      );
+
+      final user = response.user;
+      if (user == null) {
+        throw const AuthAppException('Registrasi gagal diproses.');
+      }
+
+      if (response.session == null) {
+        return const SignUpOutcome(
+          user: null,
+          requiresEmailConfirmation: true,
+        );
+      }
+
+      final profile = await fetchOrSyncProfile(
+        user,
+        requestedSignUpRole: safeRole,
+        requestedFullName: fullName.trim(),
+        requestedStoreName: cleanStoreName,
+        requestedStorePhone: cleanStorePhone,
+        requestedBusinessType: cleanBusinessType,
+      );
+
+      return SignUpOutcome(
+        user: profile,
+        requiresEmailConfirmation: false,
+      );
+    } on AuthException catch (e) {
+      throw AuthAppException(e.message, code: e.statusCode);
+    } catch (e) {
+      if (e is AppException) rethrow;
+      throw AuthAppException('Gagal mendaftar: $e');
+    }
+  }
+
+  Future<UserModel?> signInWithGoogle() async {
+    try {
+      if (kIsWeb || AppConstants.googleWebClientId.isEmpty) {
+        final started = await _client.auth.signInWithOAuth(
+          OAuthProvider.google,
+          redirectTo: kIsWeb ? Uri.base.origin : null,
+        );
+        if (!started) {
+          throw const AuthAppException(
+            'Tidak dapat memulai proses login Google OAuth.',
+          );
+        }
+        return null;
+      }
+
+      final googleSignIn = GoogleSignIn(
+        serverClientId: AppConstants.googleWebClientId,
+      );
       final googleUser = await googleSignIn.signIn();
       if (googleUser == null) {
-        throw const AppAuthException('Proses login Google dibatalkan.');
+        throw const AuthAppException('Login Google dibatalkan.');
       }
 
       final googleAuth = await googleUser.authentication;
-      final accessToken = googleAuth.accessToken;
       final idToken = googleAuth.idToken;
-
+      final accessToken = googleAuth.accessToken;
       if (idToken == null) {
-        throw const AppAuthException('ID Token Google tidak ditemukan.');
+        throw const AuthAppException('ID Token Google tidak tersedia.');
       }
 
-      final response = await supabaseClient.auth.signInWithIdToken(
+      final response = await _client.auth.signInWithIdToken(
         provider: OAuthProvider.google,
         idToken: idToken,
         accessToken: accessToken,
       );
-
-      if (response.user == null) {
-        throw const AppAuthException('Gagal membuat sesi Supabase.');
-      }
-
-      return await getCurrentUser();
-    } on AuthException catch (e) {
-      throw AppAuthException(e.message);
-    } catch (e) {
-      if (e is AppAuthException) rethrow;
-      throw AppAuthException('Gagal masuk dengan Google: $e');
-    }
-  }
-
-  @override
-  Future<UserModel> signInWithEmailPassword(String email, String password) async {
-    try {
-      final response = await supabaseClient.auth.signInWithPassword(
-        email: email.trim(),
-        password: password,
-      );
       final user = response.user;
       if (user == null) {
-        throw const AppAuthException('User tidak ditemukan.');
+        throw const AuthAppException('Autentikasi Google gagal.');
       }
-      final currentUser = await getCurrentUser();
-      return currentUser ??
-          UserModel(
-            id: user.id,
-            email: user.email ?? '',
-            fullName: '',
-            role: 'customer',
-          );
+      return await fetchOrSyncProfile(user);
     } on AuthException catch (e) {
-      throw AppAuthException(e.message);
+      throw AuthAppException(e.message, code: e.statusCode);
     } catch (e) {
-      if (e is AppAuthException) rethrow;
-      throw AppAuthException(e.toString());
+      if (e is AppException) rethrow;
+      throw AuthAppException('Gagal masuk dengan Google: $e');
     }
   }
 
-  @override
-  Future<UserModel?> signUpCustomer({
-    required String email,
-    required String password,
-    required String fullName,
-    String? phone,
-  }) async {
-    try {
-      final response = await supabaseClient.auth.signUp(
-        email: email.trim(),
-        password: password,
-        data: {
-          'role': 'customer',
-          'full_name': fullName.trim(),
-          if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
-        },
-      );
-
-      final user = response.user;
-      if (user == null) {
-        throw const AppAuthException('Pendaftaran gagal. Silakan coba lagi.');
-      }
-
-      if (response.session == null) {
-        // Email confirmation aktif di project Supabase
-        return null;
-      }
-
-      // Beri jeda singkat agar trigger auth.users -> public.profiles selesai
-      await Future.delayed(const Duration(milliseconds: 300));
-      return await getCurrentUser();
-    } on AuthException catch (e) {
-      throw AppAuthException(e.message);
-    } catch (e) {
-      if (e is AppAuthException) rethrow;
-      throw AppAuthException('Gagal mendaftar: $e');
-    }
-  }
-
-  @override
-  Future<UserModel?> signUpPartnerMerchant({
-    required String email,
-    required String password,
-    required String fullName,
-    required String storeName,
-    required String businessType,
-    String? phone,
-  }) async {
-    try {
-      final response = await supabaseClient.auth.signUp(
-        email: email.trim(),
-        password: password,
-        data: {
-          'role': 'admin',
-          'full_name': fullName.trim(),
-          if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
-        },
-      );
-
-      final user = response.user;
-      if (user == null) {
-        throw const AppAuthException('Pendaftaran mitra gagal.');
-      }
-
-      if (response.session == null) {
-        // Membutuhkan verifikasi email terlebih dahulu
-        return null;
-      }
-
-      // 1. Buat slug unik dari nama toko
-      final cleanBase = storeName
-          .trim()
-          .toLowerCase()
-          .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
-          .replaceAll(RegExp(r'^-+|-+$'), '');
-      final suffix = (1000 + Random().nextInt(9000)).toString();
-      final slug = '${cleanBase.isEmpty ? 'toko' : cleanBase}-$suffix';
-
-      // 2. Insert toko baru ke tabel public.tenants
-      final tenantRes = await supabaseClient
-          .from('tenants')
-          .insert({
-            'name': storeName.trim(),
-            'slug': slug,
-            'business_type': businessType,
-            'phone': phone?.trim(),
-            'is_active': true,
-          })
-          .select()
-          .single();
-
-      final tenantId = tenantRes['id'] as String;
-
-      // 3. Hubungkan tenant_id dan role 'admin' pada public.profiles
-      await Future.delayed(const Duration(milliseconds: 250));
-      await supabaseClient.from('profiles').upsert({
-        'id': user.id,
-        'email': email.trim(),
-        'full_name': fullName.trim(),
-        if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
-        'role': 'admin',
-        'tenant_id': tenantId,
-      });
-
-      // 4. Buat jam operasional default (Senin-Minggu)
-      final hoursPayload = [
-        for (int day = 1; day <= 7; day++)
-          {
-            'tenant_id': tenantId,
-            'day_of_week': day,
-            'open_time': '08:00:00',
-            'close_time': '21:00:00',
-            'cutoff_time': '20:30:00',
-            'is_closed': false,
-          }
-      ];
-      await supabaseClient.from('operating_hours').insert(hoursPayload);
-
-      // 5. Auto-assign paket Trial 7 hari (Paket Standard)
-      final plans = await supabaseClient
-          .from('subscription_plans')
-          .select('id, name')
-          .order('price', ascending: true);
-
-      if ((plans as List).isNotEmpty) {
-        final standardPlan = plans.firstWhere(
-          (p) => (p['name'] ?? '').toString().toLowerCase() == 'standard',
-          orElse: () => plans.first,
-        );
-        final now = DateTime.now().toUtc();
-        await supabaseClient.from('tenant_subscriptions').insert({
-          'tenant_id': tenantId,
-          'plan_id': standardPlan['id'],
-          'status': 'trial',
-          'starts_at': now.toIso8601String(),
-          'ends_at': now.add(const Duration(days: 7)).toIso8601String(),
-        });
-      }
-
-      return await getCurrentUser();
-    } on AuthException catch (e) {
-      throw AppAuthException(e.message);
-    } catch (e) {
-      if (e is AppAuthException) rethrow;
-      throw AppAuthException('Gagal mendaftarkan mitra toko: $e');
-    }
-  }
-
-  @override
-  Future<String?> getActiveCustomerTicketId() async {
-    final user = supabaseClient.auth.currentUser;
-    if (user == null) return null;
-
-    final today = DateTime.now().toIso8601String().substring(0, 10);
-    try {
-      final res = await supabaseClient
-          .from('queues')
-          .select('id')
-          .eq('customer_id', user.id)
-          .eq('queue_date', today)
-          .filter('status', 'in', ['waiting', 'calling', 'serving'])
-          .order('created_at', ascending: false)
-          .limit(1)
-          .maybeSingle();
-
-      return res?['id'] as String?;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  @override
   Future<void> signOut() async {
-    await supabaseClient.auth.signOut();
-  }
-
-  @override
-  Stream<UserModel?> authStateChanges() {
-    return supabaseClient.auth.onAuthStateChange.asyncMap((event) async {
-      return await getCurrentUser();
-    });
+    try {
+      await _client.auth.signOut();
+      if (!kIsWeb && AppConstants.googleWebClientId.isNotEmpty) {
+        await GoogleSignIn().signOut();
+      }
+    } catch (e) {
+      throw AuthAppException('Gagal keluar dari sesi: $e');
+    }
   }
 }

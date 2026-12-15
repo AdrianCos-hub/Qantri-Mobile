@@ -1,247 +1,329 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../../core/errors/exceptions.dart';
+import '../../../../core/services/supabase_service.dart';
 import '../../domain/entities/admin_service_entity.dart';
 import '../../domain/entities/admin_store_settings_entity.dart';
 
 class AdminMerchantDataSource {
-  final SupabaseClient supabaseClient;
+  final SupabaseClient _client;
 
-  AdminMerchantDataSource(this.supabaseClient);
+  AdminMerchantDataSource({SupabaseClient? client})
+      : _client = client ?? SupabaseService.instance.client;
 
-  static bool _isUuid(String id) => RegExp(
-        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-      ).hasMatch(id);
-
-  // Store fallback layanan per tenant
-  static final Map<String, List<AdminServiceEntity>> _demoServicesByTenant = {};
-
-  // Store fallback pengaturan toko per tenant
-  static final Map<String, AdminStoreSettingsEntity> _demoSettingsByTenant = {};
-
-  static List<AdminServiceEntity> _getOrCreateDemoServices(String tenantId) {
-    return _demoServicesByTenant.putIfAbsent(
-      tenantId,
-      () => [
-        AdminServiceEntity(
-          id: 'srv-001',
-          tenantId: tenantId,
-          name: 'Gentleman Haircut & Styling',
-          price: 45000,
-          durationMinutes: 30,
-          prefix: 'A',
-          isActive: true,
-        ),
-        AdminServiceEntity(
-          id: 'srv-002',
-          tenantId: tenantId,
-          name: 'Beard Trim & Hot Towel Shave',
-          price: 25000,
-          durationMinutes: 20,
-          prefix: 'B',
-          isActive: true,
-        ),
-        AdminServiceEntity(
-          id: 'srv-003',
-          tenantId: tenantId,
-          name: 'Full Treatment (Potong + Cuci + Creambath)',
-          price: 75000,
-          durationMinutes: 45,
-          prefix: 'C',
-          isActive: true,
-        ),
-      ],
-    );
-  }
-
-  static AdminStoreSettingsEntity _getOrCreateDemoSettings(String tenantId) {
-    return _demoSettingsByTenant.putIfAbsent(
-      tenantId,
-      () => AdminStoreSettingsEntity(
-        tenantId: tenantId,
-        name: 'Barber Barokah Premium',
-        slug: tenantId == '00000000-0000-0000-0000-000000000001' ? 'demo-barber' : tenantId,
-        businessType: 'Barbershop & Grooming',
-        phone: '0812-3456-7890',
-        address: 'Jl. Merdeka No. 45, Jakarta Selatan',
-        operatingHours: [
-          for (int day = 1; day <= 7; day++)
-            AdminOperatingHour(
-              dayOfWeek: day,
-              openTime: day == 7 ? '10:00' : '08:00',
-              closeTime: '21:00',
-              cutoffTime: '20:30',
-              isClosed: false,
-            ),
-        ],
-      ),
-    );
-  }
-
-  // ===========================================================================
-  // SERVICES CRUD
-  // ===========================================================================
-  Future<List<AdminServiceEntity>> getServices(String tenantId) async {
-    if (!_isUuid(tenantId)) {
-      return List<AdminServiceEntity>.from(_getOrCreateDemoServices(tenantId));
-    }
-
+  Future<AdminStoreSettingsEntity> getStoreSettings(String tenantId) async {
     try {
-      final response = await supabaseClient
+      final tenantRow = await _client
+          .from('tenants')
+          .select('id, name, slug, business_type, phone, address, is_active')
+          .eq('id', tenantId)
+          .single();
+
+      final hoursRows = await _client
+          .from('operating_hours')
+          .select(
+            'id, tenant_id, day_of_week, open_time, close_time, cutoff_time, is_closed',
+          )
+          .eq('tenant_id', tenantId)
+          .order('day_of_week', ascending: true);
+
+      return AdminStoreSettingsEntity(
+        id: tenantRow['id'].toString(),
+        name: tenantRow['name']?.toString() ?? '',
+        slug: tenantRow['slug']?.toString() ?? '',
+        businessType: tenantRow['business_type']?.toString() ?? 'Umum',
+        phone: tenantRow['phone']?.toString(),
+        address: tenantRow['address']?.toString(),
+        isActive: tenantRow['is_active'] as bool? ?? true,
+        operatingHours: (hoursRows as List)
+            .map(
+              (e) => AdminOperatingHourEntity.fromJson(
+                Map<String, dynamic>.from(e as Map),
+              ),
+            )
+            .toList(),
+      );
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memuat pengaturan toko: ${e.message}');
+    }
+  }
+
+  Future<void> updateTenantInfo({
+    required String tenantId,
+    required String name,
+    required String businessType,
+    String? phone,
+    String? address,
+    bool? isActive,
+  }) async {
+    if (name.trim().length < 2) {
+      throw const ValidationAppException('Nama toko minimal 2 karakter.');
+    }
+    try {
+      await _client.from('tenants').update({
+        'name': name.trim(),
+        'business_type': businessType.trim().isEmpty
+            ? 'Umum'
+            : businessType.trim(),
+        'phone': phone?.trim(),
+        'address': address?.trim(),
+        'is_active': ?isActive,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', tenantId);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memperbarui profil toko: ${e.message}');
+    }
+  }
+
+  Future<void> toggleStoreOpen({
+    required String tenantId,
+    required bool isActive,
+  }) async {
+    try {
+      await _client.from('tenants').update({
+        'is_active': isActive,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', tenantId);
+    } on PostgrestException catch (e) {
+      throw ServerAppException(
+        'Gagal mengubah status buka/tutup toko: ${e.message}',
+      );
+    }
+  }
+
+  Future<void> upsertOperatingHour({
+    required String tenantId,
+    required int dayOfWeek,
+    required String openTime,
+    required String closeTime,
+    required String cutoffTime,
+    required bool isClosed,
+  }) async {
+    final hhmm = RegExp(r'^([01]\d|2[0-3]):[0-5]\d$');
+    if (!hhmm.hasMatch(openTime) ||
+        !hhmm.hasMatch(closeTime) ||
+        !hhmm.hasMatch(cutoffTime)) {
+      throw const ValidationAppException(
+        'Format jam wajib HH:MM (contoh: 08:00 atau 20:30).',
+      );
+    }
+    try {
+      await _client.from('operating_hours').upsert(
+        {
+          'tenant_id': tenantId,
+          'day_of_week': dayOfWeek,
+          'open_time': '$openTime:00',
+          'close_time': '$closeTime:00',
+          'cutoff_time': '$cutoffTime:00',
+          'is_closed': isClosed,
+        },
+        onConflict: 'tenant_id,day_of_week',
+      );
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal menyimpan jam operasional: ${e.message}');
+    }
+  }
+
+  Future<List<AdminServiceEntity>> getServices(String tenantId) async {
+    try {
+      final rows = await _client
           .from('services')
-          .select()
+          .select(
+            'id, tenant_id, name, prefix_code, duration_minutes, price, is_active',
+          )
           .eq('tenant_id', tenantId)
           .order('created_at', ascending: true);
 
-      final parsed = (response as List)
-          .map((json) => AdminServiceEntity.fromJson(json))
+      return (rows as List)
+          .map(
+            (e) => AdminServiceEntity.fromJson(
+              Map<String, dynamic>.from(e as Map),
+            ),
+          )
           .toList();
-
-      if (parsed.isEmpty) {
-        return List<AdminServiceEntity>.from(_getOrCreateDemoServices(tenantId));
-      }
-      return parsed;
-    } catch (_) {
-      return List<AdminServiceEntity>.from(_getOrCreateDemoServices(tenantId));
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memuat layanan: ${e.message}');
     }
   }
 
-  Future<AdminServiceEntity> addService(AdminServiceEntity service) async {
-    final newLocal = service.copyWith(
-      id: service.id.isEmpty ? 'srv-${DateTime.now().millisecondsSinceEpoch}' : service.id,
-    );
+  String _sanitizePrefix(String prefixCode) {
+    final cleaned = prefixCode
+        .trim()
+        .toUpperCase()
+        .replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    if (cleaned.isEmpty) return 'A';
+    return cleaned.length > 3 ? cleaned.substring(0, 3) : cleaned;
+  }
 
-    if (!_isUuid(service.tenantId)) {
-      final list = _getOrCreateDemoServices(service.tenantId);
-      list.add(newLocal);
-      return newLocal;
+  Future<void> createService({
+    required String tenantId,
+    required String name,
+    required String prefixCode,
+    required int durationMinutes,
+    required double price,
+  }) async {
+    if (name.trim().isEmpty) {
+      throw const ValidationAppException('Nama layanan wajib diisi.');
     }
-
+    if (durationMinutes <= 0 || price < 0) {
+      throw const ValidationAppException(
+        'Durasi dan harga layanan harus bernilai valid.',
+      );
+    }
     try {
-      final res = await supabaseClient
-          .from('services')
-          .insert({
-            'tenant_id': service.tenantId,
-            'name': service.name,
-            'price': service.price,
-            'duration_minutes': service.durationMinutes,
-            'is_active': service.isActive,
-          })
-          .select()
-          .single();
-      return AdminServiceEntity.fromJson(res).copyWith(prefix: service.prefix);
-    } catch (_) {
-      final list = _getOrCreateDemoServices(service.tenantId);
-      list.add(newLocal);
-      return newLocal;
+      await _client.from('services').insert({
+        'tenant_id': tenantId,
+        'name': name.trim(),
+        'prefix_code': _sanitizePrefix(prefixCode),
+        'duration_minutes': durationMinutes,
+        'price': price,
+        'is_active': true,
+      });
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal menambah layanan: ${e.message}');
     }
   }
 
-  Future<AdminServiceEntity> updateService(AdminServiceEntity service) async {
-    final list = _getOrCreateDemoServices(service.tenantId);
-    final idx = list.indexWhere((s) => s.id == service.id);
-    if (idx != -1) {
-      list[idx] = service;
+  Future<void> updateService({
+    required String serviceId,
+    required String name,
+    required String prefixCode,
+    required int durationMinutes,
+    required double price,
+    required bool isActive,
+  }) async {
+    if (name.trim().isEmpty) {
+      throw const ValidationAppException('Nama layanan wajib diisi.');
     }
-
-    if (!_isUuid(service.tenantId) || !_isUuid(service.id)) {
-      return service;
+    if (durationMinutes <= 0 || price < 0) {
+      throw const ValidationAppException(
+        'Durasi dan harga layanan harus bernilai valid.',
+      );
     }
-
     try {
-      final res = await supabaseClient
-          .from('services')
-          .update({
-            'name': service.name,
-            'price': service.price,
-            'duration_minutes': service.durationMinutes,
-            'is_active': service.isActive,
-          })
-          .eq('id', service.id)
-          .select()
-          .single();
-      return AdminServiceEntity.fromJson(res).copyWith(prefix: service.prefix);
-    } catch (_) {
-      return service;
+      await _client.from('services').update({
+        'name': name.trim(),
+        'prefix_code': _sanitizePrefix(prefixCode),
+        'duration_minutes': durationMinutes,
+        'price': price,
+        'is_active': isActive,
+      }).eq('id', serviceId);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memperbarui layanan: ${e.message}');
     }
   }
 
-  Future<void> deleteService(String tenantId, String serviceId) async {
-    final list = _getOrCreateDemoServices(tenantId);
-    list.removeWhere((s) => s.id == serviceId);
-
-    if (!_isUuid(tenantId) || !_isUuid(serviceId)) return;
-
+  Future<void> toggleServiceActive({
+    required String serviceId,
+    required bool isActive,
+  }) async {
     try {
-      await supabaseClient.from('services').delete().eq('id', serviceId);
-    } catch (_) {}
+      await _client.from('services').update({
+        'is_active': isActive,
+      }).eq('id', serviceId);
+    } on PostgrestException catch (e) {
+      throw ServerAppException(
+        'Gagal mengubah status aktif layanan: ${e.message}',
+      );
+    }
   }
 
-  // ===========================================================================
-  // STORE SETTINGS & OPERATING HOURS
-  // ===========================================================================
-  Future<AdminStoreSettingsEntity> getStoreSettings(String tenantId) async {
-    if (!_isUuid(tenantId)) {
-      return _getOrCreateDemoSettings(tenantId);
-    }
-
+  Future<void> deleteService(String serviceId) async {
     try {
-      final res = await supabaseClient
+      await _client.from('services').delete().eq('id', serviceId);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal menghapus layanan: ${e.message}');
+    }
+  }
+
+  Future<String> setupNewTenantForAdmin({
+    required String userId,
+    required String name,
+    required String slug,
+    required String businessType,
+    String? phone,
+    String? address,
+  }) async {
+    try {
+      final cleanSlugBase = slug
+          .trim()
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9-]+'), '-')
+          .replaceAll(RegExp(r'^-+|-+$'), '');
+      var cleanSlug =
+          cleanSlugBase.isEmpty ? 'toko-qantri' : cleanSlugBase;
+
+      final existing = await _client
           .from('tenants')
-          .select('*, operating_hours(*)')
-          .eq('id', tenantId)
+          .select('id')
+          .eq('slug', cleanSlug)
+          .maybeSingle();
+      if (existing != null) {
+        cleanSlug =
+            '$cleanSlug-${DateTime.now().millisecondsSinceEpoch % 10000}';
+      }
+
+      final tenantRow = await _client
+          .from('tenants')
+          .insert({
+            'name': name.trim(),
+            'slug': cleanSlug,
+            'business_type': businessType.trim(),
+            'phone': phone?.trim(),
+            'address': address?.trim(),
+            'is_active': true,
+          })
+          .select('id')
+          .single();
+
+      final tenantId = tenantRow['id'].toString();
+
+      await _client
+          .from('profiles')
+          .update({'tenant_id': tenantId})
+          .eq('id', userId);
+
+      final hours = List.generate(
+        7,
+        (i) => {
+          'tenant_id': tenantId,
+          'day_of_week': i + 1,
+          'open_time': '08:00:00',
+          'close_time': '21:00:00',
+          'cutoff_time': '20:30:00',
+          'is_closed': false,
+        },
+      );
+      await _client.from('operating_hours').insert(hours);
+
+      var planRow = await _client
+          .from('subscription_plans')
+          .select('id')
+          .eq('name', 'Standard')
           .maybeSingle();
 
-      if (res == null) {
-        return _getOrCreateDemoSettings(tenantId);
+      planRow ??= await _client
+          .from('subscription_plans')
+          .select('id')
+          .order('price', ascending: true)
+          .limit(1)
+          .maybeSingle();
+
+      if (planRow != null) {
+        final now = DateTime.now().toUtc();
+        await _client.from('tenant_subscriptions').insert({
+          'tenant_id': tenantId,
+          'plan_id': planRow['id'].toString(),
+          'status': 'trial',
+          'starts_at': now.toIso8601String(),
+          'ends_at': now.add(const Duration(days: 7)).toIso8601String(),
+        });
       }
 
-      final hoursRaw = (res['operating_hours'] as List?) ?? [];
-      final hours = hoursRaw.isNotEmpty
-          ? hoursRaw.map((h) => AdminOperatingHour.fromJson(h)).toList()
-          : _getOrCreateDemoSettings(tenantId).operatingHours;
-
-      hours.sort((a, b) => a.dayOfWeek.compareTo(b.dayOfWeek));
-
-      return AdminStoreSettingsEntity(
-        tenantId: tenantId,
-        name: (res['name'] ?? 'Toko Qantri').toString(),
-        slug: (res['slug'] ?? tenantId).toString(),
-        businessType: (res['business_type'] ?? 'Usaha Layanan').toString(),
-        phone: res['phone'] as String?,
-        address: res['address'] as String?,
-        operatingHours: hours,
+      return tenantId;
+    } on PostgrestException catch (e) {
+      throw ServerAppException(
+        'Gagal mendaftarkan tenant baru (${e.message}). Pastikan migrasi SQL telah dijalankan.',
       );
-    } catch (_) {
-      return _getOrCreateDemoSettings(tenantId);
     }
-  }
-
-  Future<AdminStoreSettingsEntity> saveStoreSettings(AdminStoreSettingsEntity settings) async {
-    _demoSettingsByTenant[settings.tenantId] = settings;
-
-    if (!_isUuid(settings.tenantId)) {
-      return settings;
-    }
-
-    try {
-      await supabaseClient.from('tenants').update({
-        'name': settings.name,
-        'phone': settings.phone,
-        'address': settings.address,
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
-      }).eq('id', settings.tenantId);
-
-      for (final h in settings.operatingHours) {
-        await supabaseClient.from('operating_hours').upsert({
-          'tenant_id': settings.tenantId,
-          'day_of_week': h.dayOfWeek,
-          'open_time': '${h.openTime}:00',
-          'close_time': '${h.closeTime}:00',
-          'cutoff_time': '${h.cutoffTime}:00',
-          'is_closed': h.isClosed,
-        }, onConflict: 'tenant_id,day_of_week');
-      }
-    } catch (_) {}
-
-    return settings;
   }
 }

@@ -1,218 +1,361 @@
+import 'dart:typed_data';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../../core/constants/app_constants.dart';
+import '../../../../core/errors/exceptions.dart';
+import '../../../../core/services/supabase_service.dart';
+import '../../../../core/utils/date_formatter.dart';
+import '../../../subscription/data/models/subscription_plan_model.dart';
 import '../../domain/entities/pending_subscription_entity.dart';
 
-abstract class SuperAdminRemoteDataSource {
-  Future<List<PendingSubscriptionEntity>> getSubscriptions({String? statusFilter});
-  Stream<List<PendingSubscriptionEntity>> streamSubscriptions();
-  Future<void> approveSubscription({required String subscriptionId, required String tenantId});
-  Future<void> rejectSubscription({required String subscriptionId, required String tenantId, String? reason});
-}
+class SuperAdminRemoteDataSource {
+  final SupabaseClient _client;
 
-class SuperAdminRemoteDataSourceImpl implements SuperAdminRemoteDataSource {
-  final SupabaseClient supabaseClient;
+  SuperAdminRemoteDataSource({SupabaseClient? client})
+      : _client = client ?? SupabaseService.instance.client;
 
-  SuperAdminRemoteDataSourceImpl(this.supabaseClient);
-
-  // Store simulasi lokal untuk mode demo / preview jika Supabase belum terisi data atau dibatasi RLS
-  static final List<PendingSubscriptionEntity> _demoSubscriptions = [
-    PendingSubscriptionEntity(
-      id: 'demo-sub-001',
-      tenantId: '00000000-0000-0000-0000-000000000001',
-      tenantName: 'Barber Barokah Premium',
-      tenantSlug: 'demo-barber',
-      tenantEmail: 'owner@barberbarokah.id',
-      tenantPhone: '0812-3456-7890',
-      planId: 'plan-standard',
-      planName: 'Standard',
-      planPrice: 100000,
-      status: 'pending_approval',
-      startsAt: DateTime.now(),
-      endsAt: DateTime.now().add(const Duration(days: 30)),
-      paymentProofUrl: 'demo://qris-receipt-barber',
-      notes: 'Transfer via QRIS Statis BCA Mobile - Rp 100.000',
-      createdAt: DateTime.now().subtract(const Duration(minutes: 25)),
-    ),
-    PendingSubscriptionEntity(
-      id: 'demo-sub-002',
-      tenantId: '00000000-0000-0000-0000-000000000002',
-      tenantName: 'Klinik Gigi Senyum Sehat',
-      tenantSlug: 'klinik-senyum',
-      tenantEmail: 'admin@kliniksenyum.co.id',
-      tenantPhone: '0811-9876-5432',
-      planId: 'plan-premium',
-      planName: 'Premium',
-      planPrice: 200000,
-      status: 'pending_approval',
-      startsAt: DateTime.now(),
-      endsAt: DateTime.now().add(const Duration(days: 30)),
-      paymentProofUrl: 'demo://qris-receipt-klinik',
-      notes: 'Upgrade ke Premium Multi-Outlet',
-      createdAt: DateTime.now().subtract(const Duration(hours: 2)),
-    ),
-    PendingSubscriptionEntity(
-      id: 'demo-sub-003',
-      tenantId: '00000000-0000-0000-0000-000000000003',
-      tenantName: 'Bengkel Maju Jaya',
-      tenantSlug: 'bengkel-maju',
-      tenantEmail: 'cs@bengkelmaju.id',
-      tenantPhone: '0856-2233-4455',
-      planId: 'plan-basic',
-      planName: 'Basic',
-      planPrice: 50000,
-      status: 'active',
-      startsAt: DateTime.now().subtract(const Duration(days: 10)),
-      endsAt: DateTime.now().add(const Duration(days: 20)),
-      paymentProofUrl: null,
-      notes: 'Langganan aktif bulan berjalan',
-      createdAt: DateTime.now().subtract(const Duration(days: 10)),
-    ),
-    PendingSubscriptionEntity(
-      id: 'demo-sub-004',
-      tenantId: '00000000-0000-0000-0000-000000000004',
-      tenantName: 'Laundry Kilat Express',
-      tenantSlug: 'laundry-kilat',
-      tenantEmail: 'halo@laundrykilat.id',
-      tenantPhone: '0878-1122-3344',
-      planId: 'plan-standard',
-      planName: 'Standard (7-Day Trial)',
-      planPrice: 0,
-      status: 'trial',
-      startsAt: DateTime.now().subtract(const Duration(days: 2)),
-      endsAt: DateTime.now().add(const Duration(days: 5)),
-      paymentProofUrl: null,
-      notes: 'Masa uji coba gratis 7 hari',
-      createdAt: DateTime.now().subtract(const Duration(days: 2)),
-    ),
-  ];
-
-  List<PendingSubscriptionEntity> _getFilteredDemo(String? statusFilter) {
-    if (statusFilter == null || statusFilter.isEmpty) {
-      return List<PendingSubscriptionEntity>.from(_demoSubscriptions);
-    }
-    return _demoSubscriptions.where((item) => item.status == statusFilter).toList();
-  }
-
-  @override
-  Future<List<PendingSubscriptionEntity>> getSubscriptions({String? statusFilter}) async {
+  Future<SuperAdminDashboardBundle> getDashboardBundle() async {
     try {
-      var query = supabaseClient
-          .from('tenant_subscriptions')
-          .select('*, tenants(name, slug, email, phone), subscription_plans(name, price)');
+      final now = DateTime.now();
+      final monthStartUtc = DateTime(now.year, now.month, 1).toUtc();
 
-      if (statusFilter != null && statusFilter.isNotEmpty) {
-        query = query.eq('status', statusFilter);
+      // 1. Ambil seluruh tenant
+      final tenantRows = await _client
+          .from('tenants')
+          .select('id, name, slug, business_type, phone, is_active, created_at')
+          .order('created_at', ascending: false);
+
+      // 2. Ambil seluruh langganan + join tenants & subscription_plans
+      final subRows = await _client
+          .from('tenant_subscriptions')
+          .select(
+            '*, tenants(name, slug), subscription_plans(id, name, price, max_monthly_queues)',
+          )
+          .order('updated_at', ascending: false)
+          .order('created_at', ascending: false);
+
+      // 3. Ambil master paket langganan
+      final planRows = await _client
+          .from('subscription_plans')
+          .select('*')
+          .order('price', ascending: true);
+
+      // 4. Ambil transaksi antrean bulan berjalan untuk hitung kuota terpakai per tenant
+      final queueRows = await _client
+          .from('queues')
+          .select('tenant_id, created_at')
+          .gte('queue_date', DateFormatter.formatDbDate(monthStartUtc.toLocal()));
+
+      // 5. Ambil pengaturan QRIS Statis platform
+      PlatformSettingsEntity platformSettings;
+      try {
+        final settingsRow = await _client
+            .from('platform_settings')
+            .select('*')
+            .eq('id', 'default')
+            .maybeSingle();
+
+        platformSettings = settingsRow != null
+            ? PlatformSettingsEntity.fromJson(settingsRow)
+            : PlatformSettingsEntity(
+                id: 'default',
+                qrisMerchantName: AppConstants.qrisMerchantName,
+                qrisNmid: AppConstants.qrisNmid,
+                bankAccountInfo: AppConstants.bankAccountInfo,
+                updatedAt: now,
+              );
+      } catch (_) {
+        platformSettings = PlatformSettingsEntity(
+          id: 'default',
+          qrisMerchantName: AppConstants.qrisMerchantName,
+          qrisNmid: AppConstants.qrisNmid,
+          bankAccountInfo: AppConstants.bankAccountInfo,
+          updatedAt: now,
+        );
       }
 
-      final response = await query.order('created_at', ascending: false);
-      final parsed = (response as List)
-          .map((json) => PendingSubscriptionEntity.fromJson(json))
+      final plans = (planRows as List)
+          .map(
+            (e) => SubscriptionPlanModel.fromJson(
+              Map<String, dynamic>.from(e as Map),
+            ),
+          )
           .toList();
 
-      if (parsed.isEmpty) {
-        return _getFilteredDemo(statusFilter);
+      final subscriptions = (subRows as List)
+          .map(
+            (e) => PendingSubscriptionEntity.fromJson(
+              Map<String, dynamic>.from(e as Map),
+            ),
+          )
+          .toList();
+
+      final pendingList =
+          subscriptions.where((s) => s.isPendingVerification).toList();
+
+      // Peta langganan terbaru per tenant_id + metadata max_monthly_queues
+      final latestSubByTenant = <String, Map<String, dynamic>>{};
+      for (final raw in subRows) {
+        final map = Map<String, dynamic>.from(raw as Map);
+        final tid = map['tenant_id']?.toString() ?? '';
+        if (tid.isNotEmpty && !latestSubByTenant.containsKey(tid)) {
+          latestSubByTenant[tid] = map;
+        }
       }
-      return parsed;
-    } catch (_) {
-      // Fallback ke data demo lokal saat offline / RLS membatasi preview
-      return _getFilteredDemo(statusFilter);
-    }
-  }
 
-  @override
-  Stream<List<PendingSubscriptionEntity>> streamSubscriptions() {
-    return supabaseClient
-        .from('tenant_subscriptions')
-        .stream(primaryKey: ['id'])
-        .order('created_at', ascending: false)
-        .map((rows) {
-          if (rows.isEmpty) return List<PendingSubscriptionEntity>.from(_demoSubscriptions);
-          return rows.map((json) => PendingSubscriptionEntity.fromJson(json)).toList();
-        });
-  }
+      // Kelompokkan waktu antrean per tenant
+      final queueTimestampsByTenant = <String, List<DateTime>>{};
+      for (final q in queueRows as List) {
+        final map = Map<String, dynamic>.from(q as Map);
+        final tid = map['tenant_id']?.toString() ?? '';
+        final createdAt =
+            DateTime.tryParse(map['created_at']?.toString() ?? '')?.toUtc();
+        if (tid.isNotEmpty && createdAt != null) {
+          queueTimestampsByTenant.putIfAbsent(tid, () => []).add(createdAt);
+        }
+      }
 
-  @override
-  Future<void> approveSubscription({required String subscriptionId, required String tenantId}) async {
-    final now = DateTime.now().toUtc();
-    final endsAt = now.add(const Duration(days: 30));
+      final tenantOverviews = (tenantRows as List).map((raw) {
+        final t = Map<String, dynamic>.from(raw as Map);
+        final tenantId = t['id']?.toString() ?? '';
+        final subMap = latestSubByTenant[tenantId];
+        final planMap = subMap?['subscription_plans'] is Map
+            ? Map<String, dynamic>.from(subMap!['subscription_plans'] as Map)
+            : const <String, dynamic>{};
 
-    if (subscriptionId.startsWith('demo-')) {
-      final idx = _demoSubscriptions.indexWhere((e) => e.id == subscriptionId);
-      if (idx != -1) {
-        final old = _demoSubscriptions[idx];
-        _demoSubscriptions[idx] = PendingSubscriptionEntity(
-          id: old.id,
-          tenantId: old.tenantId,
-          tenantName: old.tenantName,
-          tenantSlug: old.tenantSlug,
-          tenantEmail: old.tenantEmail,
-          tenantPhone: old.tenantPhone,
-          planId: old.planId,
-          planName: old.planName,
-          planPrice: old.planPrice,
-          status: 'active',
-          startsAt: now.toLocal(),
-          endsAt: endsAt.toLocal(),
-          paymentProofUrl: old.paymentProofUrl,
-          notes: 'Disetujui & diaktifkan selama 30 hari',
-          createdAt: old.createdAt,
+        final quotaResetAt = DateTime.tryParse(
+          subMap?['quota_reset_at']?.toString() ?? '',
+        )?.toUtc();
+        final effectiveWindowStart = (quotaResetAt != null &&
+                quotaResetAt.isAfter(monthStartUtc))
+            ? quotaResetAt
+            : monthStartUtc;
+
+        final usedCount = (queueTimestampsByTenant[tenantId] ?? const [])
+            .where((dt) => !dt.isBefore(effectiveWindowStart))
+            .length;
+
+        return TenantOverviewEntity(
+          tenantId: tenantId,
+          tenantName: t['name']?.toString() ?? 'Merchant Qantri',
+          tenantSlug: t['slug']?.toString() ?? '-',
+          businessType: t['business_type']?.toString() ?? 'Umum',
+          phone: t['phone']?.toString(),
+          isActive: t['is_active'] as bool? ?? true,
+          createdAt:
+              DateTime.tryParse(t['created_at']?.toString() ?? '') ?? now,
+          subscriptionId: subMap?['id']?.toString(),
+          planName: planMap['name']?.toString(),
+          planPrice: (planMap['price'] as num?)?.toDouble() ?? 0.0,
+          subscriptionStatus: subMap?['status']?.toString() ?? 'expired',
+          maxMonthlyQueues:
+              (planMap['max_monthly_queues'] as num?)?.toInt() ?? 300,
+          usedMonthlyQueues: usedCount,
+          endsAt: DateTime.tryParse(subMap?['ends_at']?.toString() ?? ''),
+          rejectionReason: subMap?['rejection_reason']?.toString() ??
+              subMap?['notes']?.toString(),
         );
-      }
-      return;
-    }
+      }).toList();
 
+      final activeSubs = subscriptions
+          .where((s) => s.status == 'active' && s.endsAt.isAfter(now))
+          .toList();
+
+      final estimatedRevenue = activeSubs.fold<double>(
+        0.0,
+        (sum, s) => sum + s.planPrice,
+      );
+
+      final kpi = SuperAdminKpiSummary(
+        totalMerchants: tenantOverviews.length,
+        activeSubscriptions: activeSubs.length,
+        pendingVerifications: pendingList.length,
+        estimatedVerifiedRevenue: estimatedRevenue,
+      );
+
+      return SuperAdminDashboardBundle(
+        kpi: kpi,
+        pendingVerifications: pendingList,
+        tenants: tenantOverviews,
+        plans: plans,
+        platformSettings: platformSettings,
+      );
+    } on PostgrestException catch (e) {
+      throw ServerAppException(
+        'Gagal memuat dashboard Super Admin: ${e.message}',
+      );
+    }
+  }
+
+  Future<void> approveSubscription(String subscriptionId) async {
     try {
-      await supabaseClient.from('tenant_subscriptions').update({
+      final now = DateTime.now().toUtc();
+      await _client.from('tenant_subscriptions').update({
         'status': 'active',
         'starts_at': now.toIso8601String(),
-        'ends_at': endsAt.toIso8601String(),
+        'ends_at': now.add(const Duration(days: 30)).toIso8601String(),
+        'quota_reset_at': now.toIso8601String(),
+        'rejection_reason': null,
+        'notes': null,
         'updated_at': now.toIso8601String(),
       }).eq('id', subscriptionId);
-    } catch (_) {
-      // Fallback jika di mode preview
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal menyetujui langganan: ${e.message}');
     }
   }
 
-  @override
   Future<void> rejectSubscription({
     required String subscriptionId,
-    required String tenantId,
-    String? reason,
+    required String reason,
   }) async {
-    final now = DateTime.now().toUtc();
-
-    if (subscriptionId.startsWith('demo-')) {
-      final idx = _demoSubscriptions.indexWhere((e) => e.id == subscriptionId);
-      if (idx != -1) {
-        final old = _demoSubscriptions[idx];
-        _demoSubscriptions[idx] = PendingSubscriptionEntity(
-          id: old.id,
-          tenantId: old.tenantId,
-          tenantName: old.tenantName,
-          tenantSlug: old.tenantSlug,
-          tenantEmail: old.tenantEmail,
-          tenantPhone: old.tenantPhone,
-          planId: old.planId,
-          planName: old.planName,
-          planPrice: old.planPrice,
-          status: 'expired',
-          startsAt: old.startsAt,
-          endsAt: old.endsAt,
-          paymentProofUrl: old.paymentProofUrl,
-          notes: (reason != null && reason.isNotEmpty) ? reason : 'Ditolak oleh Super Admin.',
-          createdAt: old.createdAt,
-        );
-      }
-      return;
+    final trimmed = reason.trim();
+    if (trimmed.isEmpty) {
+      throw const ValidationAppException(
+        'Alasan penolakan wajib diisi agar merchant dapat memperbaiki bukti transfer.',
+      );
     }
-
     try {
-      await supabaseClient.from('tenant_subscriptions').update({
-        'status': 'expired',
-        'notes': (reason != null && reason.isNotEmpty) ? reason : 'Ditolak oleh Super Admin.',
+      final now = DateTime.now().toUtc();
+      await _client.from('tenant_subscriptions').update({
+        'status': 'rejected',
+        'rejection_reason': trimmed,
+        'notes': trimmed,
         'updated_at': now.toIso8601String(),
       }).eq('id', subscriptionId);
-    } catch (_) {
-      // Fallback jika di mode preview
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal menolak pengajuan: ${e.message}');
+    }
+  }
+
+  Future<void> extendSubscription30Days({
+    required String tenantId,
+    String? subscriptionId,
+    DateTime? currentEndsAt,
+  }) async {
+    try {
+      final now = DateTime.now().toUtc();
+      final baseEnd = (currentEndsAt != null && currentEndsAt.toUtc().isAfter(now))
+          ? currentEndsAt.toUtc()
+          : now;
+      final nextEnd = baseEnd.add(const Duration(days: 30));
+
+      if (subscriptionId != null && subscriptionId.isNotEmpty) {
+        await _client.from('tenant_subscriptions').update({
+          'status': 'active',
+          'ends_at': nextEnd.toIso8601String(),
+          'rejection_reason': null,
+          'updated_at': now.toIso8601String(),
+        }).eq('id', subscriptionId);
+        return;
+      }
+
+      // Jika tenant belum memiliki baris langganan, gunakan paket Basic/Standard pertama
+      final planRow = await _client
+          .from('subscription_plans')
+          .select('id')
+          .order('price', ascending: true)
+          .limit(1)
+          .single();
+
+      await _client.from('tenant_subscriptions').insert({
+        'tenant_id': tenantId,
+        'plan_id': planRow['id'].toString(),
+        'status': 'active',
+        'starts_at': now.toIso8601String(),
+        'ends_at': nextEnd.toIso8601String(),
+        'quota_reset_at': now.toIso8601String(),
+      });
+    } on PostgrestException catch (e) {
+      throw ServerAppException(
+        'Gagal memperpanjang masa aktif merchant: ${e.message}',
+      );
+    }
+  }
+
+  Future<void> toggleTenantActive({
+    required String tenantId,
+    required bool isActive,
+  }) async {
+    try {
+      await _client.from('tenants').update({
+        'is_active': isActive,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', tenantId);
+    } on PostgrestException catch (e) {
+      throw ServerAppException(
+        'Gagal mengubah status akses toko: ${e.message}',
+      );
+    }
+  }
+
+  Future<void> updateSubscriptionPlan({
+    required String planId,
+    required double price,
+    required int maxMonthlyQueues,
+  }) async {
+    if (price < 0) {
+      throw const ValidationAppException('Harga paket tidak boleh negatif.');
+    }
+    try {
+      await _client.from('subscription_plans').update({
+        'price': price,
+        'max_monthly_queues': maxMonthlyQueues,
+      }).eq('id', planId);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memperbarui paket: ${e.message}');
+    }
+  }
+
+  Future<String> uploadOfficialQrisImage({
+    required Uint8List imageBytes,
+    required String fileName,
+  }) async {
+    if (imageBytes.lengthInBytes > 5 * 1024 * 1024) {
+      throw const ValidationAppException(
+        'Ukuran gambar QRIS maksimal 5 MB.',
+      );
+    }
+
+    final lower = fileName.toLowerCase();
+    final ext = lower.endsWith('.png')
+        ? 'png'
+        : lower.endsWith('.webp')
+            ? 'webp'
+            : 'jpg';
+    final contentType = ext == 'png'
+        ? 'image/png'
+        : ext == 'webp'
+            ? 'image/webp'
+            : 'image/jpeg';
+
+    try {
+      final path = 'qris/qris_official_${DateTime.now().millisecondsSinceEpoch}.$ext';
+      await _client.storage.from('platform_assets').uploadBinary(
+            path,
+            imageBytes,
+            fileOptions: FileOptions(
+              upsert: true,
+              contentType: contentType,
+            ),
+          );
+
+      final publicUrl =
+          _client.storage.from('platform_assets').getPublicUrl(path);
+
+      await _client.from('platform_settings').upsert({
+        'id': 'default',
+        'qris_image_url': publicUrl,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      });
+
+      return publicUrl;
+    } on StorageException catch (e) {
+      throw ServerAppException(
+        'Gagal mengunggah gambar QRIS ke bucket platform_assets: ${e.message}',
+      );
+    } on PostgrestException catch (e) {
+      throw ServerAppException(
+        'Gagal menyimpan URL QRIS ke platform_settings: ${e.message}',
+      );
     }
   }
 }

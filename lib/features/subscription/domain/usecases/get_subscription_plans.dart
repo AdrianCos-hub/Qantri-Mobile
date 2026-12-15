@@ -2,11 +2,11 @@ import '../entities/subscription_plan_entity.dart';
 import '../repositories/subscription_repository.dart';
 
 class GetSubscriptionPlans {
-  final SubscriptionRepository repository;
+  final SubscriptionRepository _repository;
 
-  const GetSubscriptionPlans(this.repository);
+  GetSubscriptionPlans(this._repository);
 
-  Future<List<SubscriptionPlanEntity>> call() async {
-    return await repository.getSubscriptionPlans();
+  Future<List<SubscriptionPlanEntity>> call() {
+    return _repository.getSubscriptionPlans();
   }
 }

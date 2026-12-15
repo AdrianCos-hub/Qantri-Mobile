@@ -15,17 +15,37 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>qantri</string>
+	<string>Qantri</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(FLUTTER_BUILD_NAME)</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>qantri</string>
+				<string>com.qantri.qantri</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Qantri membutuhkan akses kamera untuk memindai QR Code merchant dan tiket antrean.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Qantri membutuhkan akses Bluetooth untuk menghubungkan printer thermal 58mm.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Qantri membutuhkan akses Bluetooth untuk mencetak struk nomor antrean.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Qantri membutuhkan akses galeri untuk mengunggah bukti pembayaran QRIS.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

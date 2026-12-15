@@ -3,14 +3,16 @@ class QueueTicketEntity {
   final String tenantId;
   final String? customerId;
   final String? serviceId;
+  final String? serviceName;
+  final String? tenantName;
+  final String? tenantSlug;
   final String customerName;
   final String customerPhone;
-  final String? fcmToken;
   final int queueNumber;
-  final DateTime queueDate;
+  final String queueDate;
   final DateTime? bookingTime;
-  final String type; // 'live' or 'booking'
-  final String status; // 'waiting', 'calling', 'serving', 'completed', 'skipped', 'cancelled'
+  final String type;
+  final String status;
   final int recallCount;
   final DateTime? calledAt;
   final DateTime? servingAt;
@@ -22,9 +24,11 @@ class QueueTicketEntity {
     required this.tenantId,
     this.customerId,
     this.serviceId,
+    this.serviceName,
+    this.tenantName,
+    this.tenantSlug,
     required this.customerName,
     required this.customerPhone,
-    this.fcmToken,
     required this.queueNumber,
     required this.queueDate,
     this.bookingTime,
@@ -37,6 +41,11 @@ class QueueTicketEntity {
     required this.createdAt,
   });
 
-  String get formattedQueueNumber => 'A-${queueNumber.toString().padLeft(2, '0')}';
-}
+  bool get isActive =>
+      status == 'waiting' ||
+      status == 'calling' ||
+      status == 'called' ||
+      status == 'serving';
 
+  bool get isBooking => type == 'booking';
+}

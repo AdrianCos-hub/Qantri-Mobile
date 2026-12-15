@@ -2,267 +2,505 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/presentation/widgets/error_state_view.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/date_formatter.dart';
 import '../../domain/entities/subscription_entity.dart';
 import '../../domain/entities/subscription_plan_entity.dart';
 import '../controllers/subscription_controller.dart';
 import '../widgets/qris_payment_dialog.dart';
 
-typedef SubscriptionUpgradeScreen = UpgradePlanScreen;
-
-class UpgradePlanScreen extends ConsumerWidget {
+class UpgradePlanScreen extends StatelessWidget {
   final String tenantId;
-  final bool showAppBar;
 
-  const UpgradePlanScreen({
-    super.key,
-    required this.tenantId,
-    this.showAppBar = true,
-  });
+  const UpgradePlanScreen({super.key, required this.tenantId});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      appBar: AppBar(
+        title: const Text('Langganan & Upgrade Paket'),
+      ),
+      body: UpgradePlanBody(tenantId: tenantId),
+    );
+  }
+}
+
+class UpgradePlanBody extends ConsumerWidget {
+  final String tenantId;
+
+  const UpgradePlanBody({super.key, required this.tenantId});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final subAsync = ref.watch(tenantSubscriptionProvider(tenantId));
+    final historyAsync = ref.watch(tenantSubscriptionHistoryProvider(tenantId));
     final plansAsync = ref.watch(subscriptionPlansProvider);
-    final currentSubAsync = ref.watch(tenantSubscriptionStreamProvider(tenantId));
-    final gatekeeper = ref.watch(subscriptionGatekeeperProvider(tenantId));
+    final platformAsync = ref.watch(platformSettingsProvider);
 
-    final body = plansAsync.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
-      error: (err, _) => ErrorStateView(
-        message: 'Gagal memuat daftar paket langganan: $err',
-        onRetry: () => ref.invalidate(subscriptionPlansProvider),
-      ),
-      data: (plans) {
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            // 1. Status Paket Aktif & Kuota Saat Ini
-            currentSubAsync.when(
-              loading: () => const Card(
-                child: Padding(
-                  padding: EdgeInsets.all(20),
-                  child: Center(child: CircularProgressIndicator()),
+    return RefreshIndicator(
+      color: AppColors.primaryMaroon,
+      onRefresh: () async {
+        ref.invalidate(tenantSubscriptionProvider(tenantId));
+        ref.invalidate(tenantSubscriptionHistoryProvider(tenantId));
+        ref.invalidate(subscriptionPlansProvider);
+        ref.invalidate(platformSettingsProvider);
+      },
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 880),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                subAsync.when(
+                  loading: () => const Card(
+                    child: Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Center(
+                        child: CircularProgressIndicator(
+                          color: AppColors.primaryMaroon,
+                        ),
+                      ),
+                    ),
+                  ),
+                  error: (err, _) => ErrorStateView(
+                    message: err.toString(),
+                    onRetry: () =>
+                        ref.invalidate(tenantSubscriptionProvider(tenantId)),
+                  ),
+                  data: (sub) => _CurrentSubscriptionCard(sub: sub),
                 ),
-              ),
-              error: (_, _) => const SizedBox.shrink(),
-              data: (sub) => _CurrentSubscriptionCard(
-                subscription: sub,
-                gatekeeper: gatekeeper,
-              ),
-            ),
-            const SizedBox(height: 20),
+                const SizedBox(height: 16),
 
-            const Text(
-              'PILIHAN PAKET UPGRADE SAAS',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 0.8,
-                color: AppColors.textSecondary,
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            // 2. Daftar Paket (Basic, Standard, Premium)
-            ...plans.map(
-              (plan) => _PlanCard(
-                plan: plan,
-                isCurrentPlan: (currentSubAsync.asData?.value?.plan.toLowerCase() ?? '')
-                    .contains(plan.name.toLowerCase()),
-                onSelect: () {
-                  showDialog(
-                    context: context,
-                    builder: (dCtx) => QrisPaymentDialog(
-                      plan: plan,
-                      onUploadProof: (file, demoUrl) async {
-                        await ref.read(subscriptionPaymentProvider.notifier).submitProof(
-                              tenantId: tenantId,
-                              planId: plan.id,
-                              proofFile: file,
-                              proofUrl: demoUrl,
-                            );
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Bukti pembayaran berhasil diunggah. Status berubah menjadi Menunggu Persetujuan (pending_approval).',
-                              ),
-                              backgroundColor: Colors.green,
+                // Pratinjau QRIS Statis Resmi Qantri dari konfigurasi Super Admin
+                platformAsync.when(
+                  loading: () => const SizedBox.shrink(),
+                  error: (_, _) => const SizedBox.shrink(),
+                  data: (settings) {
+                    return Card(
+                      color: AppColors.softGold.withValues(alpha: 0.35),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: BorderSide(
+                          color: AppColors.secondaryGold.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.qr_code_2,
+                              color: AppColors.primaryMaroon,
+                              size: 28,
                             ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Pembayaran Resmi: ${settings.qrisMerchantName}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                  Text(
+                                    'NMID: ${settings.qrisNmid} • ${settings.bankAccountInfo}',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 18),
+                const Text(
+                  'Pilihan Paket Langganan Qantri',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                plansAsync.when(
+                  loading: () => const Center(
+                    child: CircularProgressIndicator(
+                      color: AppColors.primaryMaroon,
+                    ),
+                  ),
+                  error: (err, _) => ErrorStateView(
+                    message: err.toString(),
+                    onRetry: () => ref.invalidate(subscriptionPlansProvider),
+                  ),
+                  data: (plans) {
+                    return LayoutBuilder(
+                      builder: (context, constraints) {
+                        final isWide = constraints.maxWidth >= 680;
+                        if (isWide) {
+                          return Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: plans
+                                .map(
+                                  (plan) => Expanded(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                      ),
+                                      child: _PlanCard(
+                                        plan: plan,
+                                        onSelect: () => showDialog<bool>(
+                                          context: context,
+                                          builder: (_) => QrisPaymentDialog(
+                                            tenantId: tenantId,
+                                            plan: plan,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                )
+                                .toList(),
                           );
                         }
+                        return Column(
+                          children: plans
+                              .map(
+                                (plan) => Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: _PlanCard(
+                                    plan: plan,
+                                    onSelect: () => showDialog<bool>(
+                                      context: context,
+                                      builder: (_) => QrisPaymentDialog(
+                                        tenantId: tenantId,
+                                        plan: plan,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                        );
                       },
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 22),
+                const Text(
+                  'Riwayat Pengajuan Pembayaran',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                historyAsync.when(
+                  loading: () => const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Center(
+                      child: CircularProgressIndicator(
+                        color: AppColors.primaryMaroon,
+                      ),
                     ),
-                  );
-                },
-              ),
+                  ),
+                  error: (err, _) => ErrorStateView(
+                    message: err.toString(),
+                    onRetry: () => ref.invalidate(
+                      tenantSubscriptionHistoryProvider(tenantId),
+                    ),
+                  ),
+                  data: (history) {
+                    if (history.isEmpty) {
+                      return const Card(
+                        child: Padding(
+                          padding: EdgeInsets.all(16),
+                          child: Text(
+                            'Belum ada riwayat pengajuan pembayaran paket.',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+                    return Column(
+                      children: history
+                          .map((item) => _HistoryItemCard(item: item))
+                          .toList(),
+                    );
+                  },
+                ),
+              ],
             ),
-          ],
-        );
-      },
-    );
-
-    if (!showAppBar) {
-      return body;
-    }
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Paket Langganan & Tagihan'),
+          ),
+        ),
       ),
-      body: body,
     );
   }
 }
 
 class _CurrentSubscriptionCard extends StatelessWidget {
-  final SubscriptionEntity? subscription;
-  final SubscriptionGatekeeper gatekeeper;
+  final SubscriptionEntity? sub;
 
-  const _CurrentSubscriptionCard({
-    required this.subscription,
-    required this.gatekeeper,
-  });
-
-  Color _statusColor(String status) {
-    switch (status.toLowerCase()) {
-      case 'active':
-        return Colors.green;
-      case 'trial':
-        return Colors.blue;
-      case 'pending_approval':
-        return Colors.orange;
-      default:
-        return Colors.red;
-    }
-  }
-
-  String _statusLabel(String status) {
-    switch (status.toLowerCase()) {
-      case 'active':
-        return 'AKTIF';
-      case 'trial':
-        return 'TRIAL 7 HARI';
-      case 'pending_approval':
-        return 'MENUNGGU APPROVAL';
-      default:
-        return 'KADALUARSA';
-    }
-  }
-
-  String _formatDate(DateTime dt) {
-    return '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
-  }
+  const _CurrentSubscriptionCard({required this.sub});
 
   @override
   Widget build(BuildContext context) {
-    final sub = subscription;
     if (sub == null) {
       return const Card(
         child: Padding(
-          padding: EdgeInsets.all(16),
-          child: Text('Belum ada paket langganan aktif. Silakan pilih paket di bawah.'),
+          padding: EdgeInsets.all(18),
+          child: Text(
+            'Belum ada paket langganan aktif. Pilih paket di bawah untuk mengaktifkan kuota antrean.',
+          ),
         ),
       );
     }
 
-    final statusColor = _statusColor(sub.status);
-    final isUnlimited = gatekeeper.maxMonthlyQueues >= 999999;
-    final used = sub.usedQueueCount;
-    final max = gatekeeper.maxMonthlyQueues;
-    final remaining = isUnlimited ? -1 : (max - used).clamp(0, max);
-    final progress = isUnlimited ? 0.15 : (used / max).clamp(0.0, 1.0);
+    final unlimited = sub!.maxMonthlyQueues <= 0;
+    final remaining = unlimited
+        ? -1
+        : (sub!.maxMonthlyQueues - sub!.usedMonthlyQueues)
+            .clamp(0, sub!.maxMonthlyQueues);
+    final ratio = unlimited
+        ? 0.1
+        : (sub!.usedMonthlyQueues / sub!.maxMonthlyQueues).clamp(0.0, 1.0);
+    final reason = sub!.effectiveRejectionReason;
+
+    final badgeColor = sub!.status == 'active'
+        ? AppColors.softSuccess
+        : sub!.isPendingVerification
+            ? AppColors.softWarning
+            : sub!.isRejected
+                ? AppColors.softError
+                : AppColors.softGold;
 
     return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: statusColor.withAlpha(120), width: 1.5),
-      ),
       child: Padding(
-        padding: const EdgeInsets.all(18.0),
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Column(
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Status Langganan Saat Ini',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Paket ${sub!.planName}',
+                        style: const TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.primaryMaroon,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: badgeColor,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    sub!.status.toUpperCase().replaceAll('_', ' '),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Berlaku hingga: ${DateFormatter.formatDateLongId(sub!.endsAt)}',
+              style: const TextStyle(fontSize: 13),
+            ),
+            if (reason != null && reason.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.softError,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: AppColors.error.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'STATUS LANGGANAN SAAT INI',
-                      style: TextStyle(fontSize: 11, color: AppColors.textSecondary, fontWeight: FontWeight.bold),
+                      'Alasan Penolakan Super Admin:',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.error,
+                      ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 2),
                     Text(
-                      'Paket ${sub.plan}',
-                      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                      reason,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.error,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Sisa Kuota Bulanan',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  unlimited
+                      ? 'Unlimited (${sub!.usedMonthlyQueues} terpakai)'
+                      : '$remaining tersisa (${sub!.usedMonthlyQueues}/${sub!.maxMonthlyQueues})',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                value: ratio,
+                minHeight: 8,
+                backgroundColor: AppColors.softMaroon,
+                valueColor: const AlwaysStoppedAnimation<Color>(
+                  AppColors.primaryMaroon,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HistoryItemCard extends StatelessWidget {
+  final SubscriptionEntity item;
+
+  const _HistoryItemCard({required this.item});
+
+  @override
+  Widget build(BuildContext context) {
+    final badgeColor = item.status == 'active'
+        ? AppColors.softSuccess
+        : item.isPendingVerification
+            ? AppColors.softWarning
+            : item.isRejected
+                ? AppColors.softError
+                : AppColors.softGold;
+    final reason = item.effectiveRejectionReason;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Paket ${item.planName} • ${DateFormatter.formatRupiah(item.planPrice)}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeColor,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      item.status.toUpperCase().replaceAll('_', ' '),
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Periode: ${DateFormatter.formatDateLongId(item.startsAt)} - ${DateFormatter.formatDateLongId(item.endsAt)}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              if (reason != null && reason.isNotEmpty) ...[
+                const SizedBox(height: 8),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: statusColor.withAlpha(30),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: statusColor),
+                    color: AppColors.softError,
+                    borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    _statusLabel(sub.status),
-                    style: TextStyle(
-                      color: statusColor,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 11,
+                    'Alasan Penolakan: $reason',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.error,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
               ],
-            ),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  isUnlimited
-                      ? 'Kuota Antrean Bulan Ini: Unlimited'
-                      : 'Sisa Kuota Antrean: $remaining / $max',
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                ),
-                Text(
-                  'Terpakai: $used',
-                  style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 8,
-                backgroundColor: Colors.grey.shade200,
-                valueColor: AlwaysStoppedAnimation<Color>(
-                  progress > 0.9 ? Colors.red : AppColors.primary,
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                const Icon(Icons.event_outlined, size: 16, color: AppColors.textSecondary),
-                const SizedBox(width: 6),
-                Text(
-                  'Berlaku hingga: ${_formatDate(sub.endsAt)}',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                ),
-                const Spacer(),
-                Text(
-                  'Maks. ${gatekeeper.maxDevices >= 99 ? "Unlimited" : gatekeeper.maxDevices} Device Admin',
-                  style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
-                ),
-              ],
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -271,139 +509,95 @@ class _CurrentSubscriptionCard extends StatelessWidget {
 
 class _PlanCard extends StatelessWidget {
   final SubscriptionPlanEntity plan;
-  final bool isCurrentPlan;
   final VoidCallback onSelect;
 
-  const _PlanCard({
-    required this.plan,
-    required this.isCurrentPlan,
-    required this.onSelect,
-  });
+  const _PlanCard({required this.plan, required this.onSelect});
 
   @override
   Widget build(BuildContext context) {
-    final isStandard = plan.name.toLowerCase() == 'standard';
-
+    final isPopular = plan.name.toLowerCase().contains('standard');
     return Card(
-      margin: const EdgeInsets.only(bottom: 16),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: isStandard ? const BorderSide(color: AppColors.primary, width: 2) : BorderSide.none,
+        side: BorderSide(
+          color: isPopular ? AppColors.secondaryGold : AppColors.border,
+          width: isPopular ? 2 : 1,
+        ),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(18),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                if (isStandard)
-                  Container(
-                    margin: const EdgeInsets.only(right: 8, bottom: 8),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: AppColors.primaryLight,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Text(
-                      'PALING POPULER',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        color: AppColors.primaryDark,
-                      ),
-                    ),
+                Text(
+                  plan.name,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
                   ),
-                if (isCurrentPlan)
+                ),
+                if (isPopular)
                   Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
                     decoration: BoxDecoration(
-                      color: Colors.green.shade50,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.green.shade300),
+                      color: AppColors.softGold,
+                      borderRadius: BorderRadius.circular(999),
                     ),
                     child: const Text(
-                      'PAKET AKTIF',
+                      'POPULER',
                       style: TextStyle(
                         fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.green,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF92600A),
                       ),
                     ),
                   ),
               ],
             ),
+            const SizedBox(height: 8),
             Text(
-              'Paket ${plan.name}',
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              '${DateFormatter.formatRupiah(plan.price)} / bulan',
+              style: const TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: AppColors.primaryMaroon,
+              ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 10),
             Text(
-              'Rp ${plan.price.toStringAsFixed(0)} / Bulan',
-              style: const TextStyle(fontSize: 18, color: AppColors.primary, fontWeight: FontWeight.bold),
+              plan.isUnlimited
+                  ? '• Antrean Unlimited / bulan'
+                  : '• Maks. ${plan.maxMonthlyQueues} antrean / bulan',
+              style: const TextStyle(fontSize: 12),
             ),
-            const SizedBox(height: 12),
             Text(
-              plan.description ?? '',
-              style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+              '• Maks. ${plan.maxDevices >= 999 ? "Unlimited" : plan.maxDevices} device admin',
+              style: const TextStyle(fontSize: 12),
             ),
-            const Divider(height: 24),
-            _FeatureRow(
-              icon: Icons.check,
-              text: plan.isUnlimitedQueues
-                  ? 'Antrean Bulanan: Unlimited'
-                  : 'Batas Antrean: Maks. ${plan.maxMonthlyQueues} / Bulan',
+            Text(
+              plan.hasPrinterSupport
+                  ? '• Printer Thermal Bluetooth + Booking'
+                  : '• Live Queue & Notifikasi In-App',
+              style: const TextStyle(fontSize: 12),
             ),
-            _FeatureRow(
-              icon: Icons.check,
-              text: plan.maxDevices >= 99
-                  ? 'Perangkat Admin: Unlimited Device & Multi-Outlet'
-                  : 'Batas Perangkat Admin: ${plan.maxDevices} Device',
-            ),
-            _FeatureRow(
-              icon: plan.hasPrinterSupport ? Icons.check : Icons.close,
-              iconColor: plan.hasPrinterSupport ? Colors.green : Colors.grey,
-              text: 'Dukungan Bluetooth Thermal Printer & Booking 24/7',
-            ),
-            _FeatureRow(
-              icon: plan.hasWaGateway ? Icons.check : Icons.close,
-              iconColor: plan.hasWaGateway ? Colors.green : Colors.grey,
-              text: 'Notifikasi & WhatsApp Gateway Integration',
-            ),
+            if (plan.hasWaGateway)
+              const Text(
+                '• Multi-Outlet + WA Gateway API',
+                style: TextStyle(fontSize: 12),
+              ),
             const SizedBox(height: 16),
             ElevatedButton(
               onPressed: onSelect,
-              child: const Text('Pilih & Bayar QRIS'),
+              child: Text('Pilih ${plan.name}'),
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _FeatureRow extends StatelessWidget {
-  final IconData icon;
-  final Color? iconColor;
-  final String text;
-
-  const _FeatureRow({
-    required this.icon,
-    this.iconColor,
-    required this.text,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          Icon(icon, size: 18, color: iconColor ?? Colors.green),
-          const SizedBox(width: 8),
-          Expanded(child: Text(text, style: const TextStyle(fontSize: 13))),
-        ],
       ),
     );
   }

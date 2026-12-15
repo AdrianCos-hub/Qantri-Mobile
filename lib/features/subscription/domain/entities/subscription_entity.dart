@@ -1,39 +1,53 @@
 class SubscriptionEntity {
   final String id;
   final String tenantId;
-  final String plan; // basic | standard | premium
+  final String planId;
+  final String planName;
+  final double planPrice;
+  final int maxMonthlyQueues;
+  final int maxDevices;
+  final bool hasPrinterSupport;
+  final bool hasWaGateway;
+  final String status;
   final DateTime startsAt;
   final DateTime endsAt;
-  final String status; // trial | active | expired | pending_approval
-  final int usedQueueCount; // total queues used this month
+  final DateTime? quotaResetAt;
+  final String? paymentProofUrl;
+  final String? rejectionReason;
+  final String? notes;
+  final int usedMonthlyQueues;
 
-  SubscriptionEntity({
+  const SubscriptionEntity({
     required this.id,
     required this.tenantId,
-    required this.plan,
+    required this.planId,
+    required this.planName,
+    required this.planPrice,
+    required this.maxMonthlyQueues,
+    required this.maxDevices,
+    required this.hasPrinterSupport,
+    required this.hasWaGateway,
+    required this.status,
     required this.startsAt,
     required this.endsAt,
-    required this.status,
-    required this.usedQueueCount,
+    this.quotaResetAt,
+    this.paymentProofUrl,
+    this.rejectionReason,
+    this.notes,
+    this.usedMonthlyQueues = 0,
   });
 
-  factory SubscriptionEntity.fromJson(Map<String, dynamic> json) => SubscriptionEntity(
-        id: (json['id'] ?? '').toString(),
-        tenantId: (json['tenant_id'] ?? '').toString(),
-        plan: (json['plan'] ?? json['plan_id'] ?? 'standard').toString(),
-        startsAt: DateTime.tryParse(json['starts_at']?.toString() ?? '') ?? DateTime.now(),
-        endsAt: DateTime.tryParse(json['ends_at']?.toString() ?? '') ?? DateTime.now().add(const Duration(days: 7)),
-        status: (json['status'] ?? 'trial').toString(),
-        usedQueueCount: (json['used_queue_count'] ?? 0) as int,
-      );
+  bool get isActive =>
+      (status == 'active' || status == 'trial') &&
+      endsAt.isAfter(DateTime.now());
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'tenant_id': tenantId,
-        'plan': plan,
-        'starts_at': startsAt.toIso8601String(),
-        'ends_at': endsAt.toIso8601String(),
-        'status': status,
-        'used_queue_count': usedQueueCount,
-      };
+  bool get isPendingVerification =>
+      status == 'pending_verification' || status == 'pending_approval';
+
+  bool get isRejected => status == 'rejected';
+
+  String? get effectiveRejectionReason =>
+      (rejectionReason != null && rejectionReason!.isNotEmpty)
+          ? rejectionReason
+          : notes;
 }

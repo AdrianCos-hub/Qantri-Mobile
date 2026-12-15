@@ -1,336 +1,293 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/errors/exceptions.dart';
+import '../../../../core/services/supabase_service.dart';
+import '../../../../core/utils/date_formatter.dart';
 import '../models/queue_ticket_model.dart';
 import '../models/tenant_model.dart';
 
-abstract class QueueRemoteDataSource {
-  Future<TenantModel?> getTenantBySlug(String slug);
+class QueueRemoteDataSource {
+  final SupabaseClient _client;
 
-  Future<QueueTicketModel> takeLiveQueue({
-    required String tenantId,
-    required String customerName,
-    required String customerPhone,
-    String? serviceId,
-    String? fcmToken,
-  });
+  QueueRemoteDataSource({SupabaseClient? client})
+      : _client = client ?? SupabaseService.instance.client;
 
-  Future<QueueTicketModel> bookQueue({
-    required String tenantId,
-    required String customerName,
-    required String customerPhone,
-    required DateTime bookingTime,
-    String? serviceId,
-    String? fcmToken,
-  });
+  Future<List<TenantModel>> getActiveTenants() async {
+    try {
+      final rows = await _client
+          .from('tenants')
+          .select('id, name, slug, business_type, logo_url, phone, address, is_active')
+          .eq('is_active', true)
+          .order('created_at', ascending: false);
 
-  Future<QueueTicketModel?> getActiveUserQueue(String tenantId);
-  Stream<QueueTicketModel?> streamLiveTicket(String queueId);
-  Stream<List<QueueTicketModel>> streamTenantActiveQueues(String tenantId);
-  Future<void> cancelQueue(String queueId);
-}
-
-class QueueRemoteDataSourceImpl implements QueueRemoteDataSource {
-  final SupabaseClient supabaseClient;
-
-  QueueRemoteDataSourceImpl(this.supabaseClient);
-
-  TenantModel _getDemoTenant(String slug) {
-    return TenantModel(
-      id: '00000000-0000-0000-0000-000000000001',
-      name: 'Barber Barokah Premium',
-      slug: slug,
-      businessType: 'Barbershop & Grooming',
-      phone: '0812-3456-7890',
-      address: 'Jl. Merdeka No. 45, Jakarta Selatan',
-      isActive: true,
-      operatingHours: [
-        for (int i = 1; i <= 7; i++)
-          OperatingHourModel(
-            dayOfWeek: i,
-            openTime: '08:00:00',
-            closeTime: '22:00:00',
-            cutoffTime: '21:30:00',
-            isClosed: false,
-          ),
-      ],
-      services: [
-        const ServiceModel(
-          id: 'srv-001',
-          tenantId: '00000000-0000-0000-0000-000000000001',
-          name: 'Gentleman Haircut & Styling',
-          durationMinutes: 30,
-          price: 45000,
-          isActive: true,
-        ),
-        const ServiceModel(
-          id: 'srv-002',
-          tenantId: '00000000-0000-0000-0000-000000000001',
-          name: 'Beard Trim & Hot Towel Shave',
-          durationMinutes: 20,
-          price: 25000,
-          isActive: true,
-        ),
-        const ServiceModel(
-          id: 'srv-003',
-          tenantId: '00000000-0000-0000-0000-000000000001',
-          name: 'Full Treatment (Potong + Cuci + Creambath)',
-          durationMinutes: 45,
-          price: 75000,
-          isActive: true,
-        ),
-      ],
-    );
+      return (rows as List)
+          .map((e) => TenantModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memuat daftar merchant: ${e.message}');
+    }
   }
 
-  @override
-  Future<TenantModel?> getTenantBySlug(String slug) async {
+  Future<TenantModel> getTenantBySlug(String slug) async {
     try {
-      final response = await supabaseClient
+      final tenantRow = await _client
           .from('tenants')
-          .select('*, operating_hours(*), services(*)')
-          .eq('slug', slug)
+          .select('id, name, slug, business_type, logo_url, phone, address, is_active')
+          .eq('slug', slug.trim())
           .eq('is_active', true)
           .maybeSingle();
 
-      if (response == null) {
-        if (slug == 'demo-barber' || slug == 'barber-barokah') {
-          return _getDemoTenant(slug);
-        }
-        return null;
-      }
-      return TenantModel.fromJson(response);
-    } catch (_) {
-      // Fallback untuk mode demo atau koneksi offline
-      if (slug == 'demo-barber' || slug == 'barber-barokah') {
-        return _getDemoTenant(slug);
-      }
-      return null;
-    }
-  }
-
-  @override
-  Future<QueueTicketModel> takeLiveQueue({
-    required String tenantId,
-    required String customerName,
-    required String customerPhone,
-    String? serviceId,
-    String? fcmToken,
-  }) async {
-    final currentUserId = supabaseClient.auth.currentUser?.id;
-    final today = DateTime.now().toIso8601String().substring(0, 10);
-
-    try {
-      final response = await supabaseClient
-          .from('queues')
-          .insert({
-            'tenant_id': tenantId,
-            'customer_id': currentUserId,
-            'service_id': serviceId,
-            'customer_name': customerName,
-            'customer_phone': customerPhone,
-            'fcm_token': fcmToken,
-            'queue_date': today,
-            'type': 'live',
-            'status': 'waiting',
-          })
-          .select()
-          .single();
-
-      return QueueTicketModel.fromJson(response);
-    } on PostgrestException catch (e) {
-      if (e.code == 'P0001' || e.message.contains('sudah memiliki antrean aktif')) {
-        throw const AntiSpamException();
-      }
-      throw ServerException(e.message);
-    } catch (e) {
-      // Mock ticket jika berada dalam tenant demo
-      if (tenantId == '00000000-0000-0000-0000-000000000001') {
-        return QueueTicketModel(
-          id: 'mock-ticket-${DateTime.now().millisecondsSinceEpoch}',
-          tenantId: tenantId,
-          customerId: currentUserId,
-          serviceId: serviceId,
-          customerName: customerName,
-          customerPhone: customerPhone,
-          queueNumber: 12,
-          queueDate: DateTime.now(),
-          type: 'live',
-          status: 'waiting',
-          recallCount: 0,
-          createdAt: DateTime.now(),
+      if (tenantRow == null) {
+        throw const ServerAppException(
+          'Merchant tidak ditemukan atau sedang nonaktif.',
         );
       }
-      throw ServerException(e.toString());
-    }
-  }
 
-  @override
-  Future<QueueTicketModel> bookQueue({
-    required String tenantId,
-    required String customerName,
-    required String customerPhone,
-    required DateTime bookingTime,
-    String? serviceId,
-    String? fcmToken,
-  }) async {
-    final currentUserId = supabaseClient.auth.currentUser?.id;
-    final bookingDate = bookingTime.toIso8601String().substring(0, 10);
+      final tenantId = tenantRow['id'].toString();
 
-    try {
-      final response = await supabaseClient
-          .from('queues')
-          .insert({
-            'tenant_id': tenantId,
-            'customer_id': currentUserId,
-            'service_id': serviceId,
-            'customer_name': customerName,
-            'customer_phone': customerPhone,
-            'fcm_token': fcmToken,
-            'queue_date': bookingDate,
-            'booking_time': bookingTime.toIso8601String(),
-            'type': 'booking',
-            'status': 'waiting',
-          })
-          .select()
-          .single();
-
-      return QueueTicketModel.fromJson(response);
-    } catch (e) {
-      if (tenantId == '00000000-0000-0000-0000-000000000001') {
-        return QueueTicketModel(
-          id: 'mock-booking-${DateTime.now().millisecondsSinceEpoch}',
-          tenantId: tenantId,
-          customerId: currentUserId,
-          serviceId: serviceId,
-          customerName: customerName,
-          customerPhone: customerPhone,
-          queueNumber: 15,
-          queueDate: bookingTime,
-          bookingTime: bookingTime,
-          type: 'booking',
-          status: 'waiting',
-          recallCount: 0,
-          createdAt: DateTime.now(),
-        );
-      }
-      throw ServerException(e.toString());
-    }
-  }
-
-  @override
-  Future<QueueTicketModel?> getActiveUserQueue(String tenantId) async {
-    final currentUserId = supabaseClient.auth.currentUser?.id;
-    if (currentUserId == null) return null;
-
-    final today = DateTime.now().toIso8601String().substring(0, 10);
-
-    try {
-      final response = await supabaseClient
-          .from('queues')
-          .select()
+      final servicesRows = await _client
+          .from('services')
+          .select('id, tenant_id, name, duration_minutes, price, is_active')
           .eq('tenant_id', tenantId)
-          .eq('customer_id', currentUserId)
+          .eq('is_active', true)
+          .order('name', ascending: true);
+
+      final hoursRows = await _client
+          .from('operating_hours')
+          .select('id, tenant_id, day_of_week, open_time, close_time, cutoff_time, is_closed')
+          .eq('tenant_id', tenantId)
+          .order('day_of_week', ascending: true);
+
+      // Subscription quota check (opsional jika RLS mengizinkan atau menggunakan default)
+      String? subStatus;
+      String? planName;
+      DateTime? subEndsAt;
+      int? maxMonthly;
+      int usedMonthly = 0;
+
+      try {
+        DateTime? quotaResetAt;
+        final subRow = await _client
+            .from('tenant_subscriptions')
+            .select(
+              'status, ends_at, quota_reset_at, subscription_plans(name, max_monthly_queues)',
+            )
+            .eq('tenant_id', tenantId)
+            .order('created_at', ascending: false)
+            .limit(1)
+            .maybeSingle();
+
+        if (subRow != null) {
+          subStatus = subRow['status']?.toString();
+          subEndsAt = DateTime.tryParse(subRow['ends_at']?.toString() ?? '');
+          quotaResetAt =
+              DateTime.tryParse(subRow['quota_reset_at']?.toString() ?? '');
+          final planMap = subRow['subscription_plans'];
+          if (planMap is Map) {
+            planName = planMap['name']?.toString();
+            maxMonthly = (planMap['max_monthly_queues'] as num?)?.toInt();
+          }
+        }
+
+        final now = DateTime.now();
+        final monthStart = DateTime(now.year, now.month, 1);
+        final monthStartDb = DateFormatter.formatDbDate(monthStart);
+        var query = _client
+            .from('queues')
+            .select('id')
+            .eq('tenant_id', tenantId)
+            .gte('queue_date', monthStartDb);
+        if (quotaResetAt != null && quotaResetAt.isAfter(monthStart.toUtc())) {
+          query = query.gte('created_at', quotaResetAt.toUtc().toIso8601String());
+        }
+        final countRes = await query;
+        usedMonthly = (countRes as List).length;
+      } catch (_) {
+        // Jika kebijakan RLS tidak membuka tabel subscription untuk pelanggan publik,
+        // tetap tampilkan toko namun biarkan DB trigger/policy memvalidasi di backend.
+      }
+
+      return TenantModel.fromJson(
+        tenantRow,
+        services: (servicesRows as List)
+            .map((e) => ServiceModel.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList(),
+        operatingHours: (hoursRows as List)
+            .map((e) =>
+                OperatingHourModel.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList(),
+        subscriptionStatus: subStatus,
+        subscriptionPlanName: planName,
+        subscriptionEndsAt: subEndsAt,
+        maxMonthlyQueues: maxMonthly,
+        usedMonthlyQueues: usedMonthly,
+      );
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memuat detail toko: ${e.message}');
+    } catch (e) {
+      if (e is AppException) rethrow;
+      throw ServerAppException('Gagal memuat detail toko: $e');
+    }
+  }
+
+  Future<List<QueueTicketModel>> getCustomerActiveTicketsToday(
+    String customerId,
+  ) async {
+    try {
+      final today = DateFormatter.formatDbDate(DateTime.now());
+      final rows = await _client
+          .from('queues')
+          .select('*, services(name), tenants(name, slug)')
+          .eq('customer_id', customerId)
           .eq('queue_date', today)
-          .filter('status', 'in', ['waiting', 'calling', 'serving'])
+          .inFilter('status', ['waiting', 'calling', 'called', 'serving'])
+          .order('created_at', ascending: false);
+
+      return (rows as List)
+          .map((e) =>
+              QueueTicketModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memuat tiket aktif: ${e.message}');
+    }
+  }
+
+  Future<List<QueueTicketModel>> getCustomerQueueHistory(
+    String customerId,
+  ) async {
+    try {
+      final rows = await _client
+          .from('queues')
+          .select('*, services(name), tenants(name, slug)')
+          .eq('customer_id', customerId)
+          .inFilter('status', ['completed', 'skipped', 'cancelled'])
+          .order('created_at', ascending: false)
+          .limit(50);
+
+      return (rows as List)
+          .map((e) =>
+              QueueTicketModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memuat riwayat antrean: ${e.message}');
+    }
+  }
+
+  Future<QueueTicketModel?> getActiveTicketForTenant({
+    required String customerId,
+    required String tenantId,
+    required String queueDate,
+  }) async {
+    try {
+      final row = await _client
+          .from('queues')
+          .select('*, services(name), tenants(name, slug)')
+          .eq('customer_id', customerId)
+          .eq('tenant_id', tenantId)
+          .eq('queue_date', queueDate)
+          .inFilter('status', ['waiting', 'calling', 'called', 'serving'])
           .maybeSingle();
 
-      if (response == null) return null;
-      return QueueTicketModel.fromJson(response);
-    } catch (_) {
-      return null;
+      if (row == null) return null;
+      return QueueTicketModel.fromJson(row);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memeriksa tiket aktif: ${e.message}');
     }
   }
 
-  @override
-  Stream<QueueTicketModel?> streamLiveTicket(String queueId) {
-    if (queueId.startsWith('mock-')) {
-      return Stream.value(
-        QueueTicketModel(
-          id: queueId,
-          tenantId: '00000000-0000-0000-0000-000000000001',
-          customerName: 'Ahmad Fauzi (Demo)',
-          customerPhone: '08123456789',
-          queueNumber: 12,
-          queueDate: DateTime.now(),
-          type: 'live',
-          status: 'waiting',
-          recallCount: 0,
-          createdAt: DateTime.now(),
-        ),
+  Future<QueueTicketModel> takeQueueTicket({
+    required String tenantId,
+    required String customerId,
+    required String serviceId,
+    required String customerName,
+    required String customerPhone,
+    required String type,
+    DateTime? bookingTime,
+  }) async {
+    try {
+      final targetDate = bookingTime != null
+          ? DateFormatter.formatDbDate(bookingTime)
+          : DateFormatter.formatDbDate(DateTime.now());
+
+      // 1. Cek aturan anti-spam: 1 akun = 1 antrean aktif pada tenant & tanggal sama
+      final existing = await getActiveTicketForTenant(
+        customerId: customerId,
+        tenantId: tenantId,
+        queueDate: targetDate,
       );
-    }
+      if (existing != null) {
+        throw const ValidationAppException(
+          'Anda sudah memiliki antrean aktif di toko ini untuk tanggal tersebut.',
+        );
+      }
 
-    return supabaseClient
-        .from('queues')
-        .stream(primaryKey: ['id'])
-        .eq('id', queueId)
-        .map((records) => records.isNotEmpty
-            ? QueueTicketModel.fromJson(records.first)
-            : null);
+      // 2. Insert ke public.queues (queue_number: 0 agar trigger trg_set_queue_number mengisi otomatis)
+      final payload = {
+        'tenant_id': tenantId,
+        'customer_id': customerId,
+        'service_id': serviceId,
+        'customer_name': customerName.trim(),
+        'customer_phone': customerPhone.trim().isEmpty ? '-' : customerPhone.trim(),
+        'queue_number': 0,
+        'queue_date': targetDate,
+        'type': type,
+        if (bookingTime != null) 'booking_time': bookingTime.toUtc().toIso8601String(),
+        'status': 'waiting',
+      };
+
+      final inserted = await _client
+          .from('queues')
+          .insert(payload)
+          .select('*, services(name), tenants(name, slug)')
+          .single();
+
+      return QueueTicketModel.fromJson(inserted);
+    } on PostgrestException catch (e) {
+      throw ServerAppException(e.message);
+    } catch (e) {
+      if (e is AppException) rethrow;
+      throw ServerAppException('Gagal mengambil antrean: $e');
+    }
   }
 
-  @override
-  Stream<List<QueueTicketModel>> streamTenantActiveQueues(String tenantId) {
-    if (tenantId == '00000000-0000-0000-0000-000000000001') {
-      return Stream.value([
-        QueueTicketModel(
-          id: 'active-mock-1',
-          tenantId: tenantId,
-          customerName: 'Budi Santoso',
-          customerPhone: '0811111111',
-          queueNumber: 9,
-          queueDate: DateTime.now(),
-          type: 'live',
-          status: 'serving',
-          recallCount: 0,
-          createdAt: DateTime.now().subtract(const Duration(minutes: 25)),
-        ),
-        QueueTicketModel(
-          id: 'active-mock-2',
-          tenantId: tenantId,
-          customerName: 'Dewi Lestari',
-          customerPhone: '0822222222',
-          queueNumber: 10,
-          queueDate: DateTime.now(),
-          type: 'live',
-          status: 'waiting',
-          recallCount: 0,
-          createdAt: DateTime.now().subtract(const Duration(minutes: 15)),
-        ),
-        QueueTicketModel(
-          id: 'active-mock-3',
-          tenantId: tenantId,
-          customerName: 'Rian Pratama',
-          customerPhone: '0833333333',
-          queueNumber: 11,
-          queueDate: DateTime.now(),
-          type: 'live',
-          status: 'waiting',
-          recallCount: 0,
-          createdAt: DateTime.now().subtract(const Duration(minutes: 5)),
-        ),
-      ]);
+  Future<QueueTicketModel> getTicketById(String queueId) async {
+    try {
+      final row = await _client
+          .from('queues')
+          .select('*, services(name), tenants(name, slug)')
+          .eq('id', queueId)
+          .single();
+      return QueueTicketModel.fromJson(row);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Tiket antrean tidak ditemukan: ${e.message}');
     }
+  }
 
-    return supabaseClient
+  Stream<List<QueueTicketModel>> streamTenantQueuesToday(
+    String tenantId,
+    String queueDate,
+  ) {
+    return _client
         .from('queues')
         .stream(primaryKey: ['id'])
         .eq('tenant_id', tenantId)
-        .map((records) => records
-            .map((json) => QueueTicketModel.fromJson(json))
-            .where((q) =>
-                q.status == 'waiting' ||
-                q.status == 'calling' ||
-                q.status == 'serving')
-            .toList());
+        .map((rows) {
+          final filtered = rows
+              .where((r) => r['queue_date']?.toString() == queueDate)
+              .map((r) => QueueTicketModel.fromJson(Map<String, dynamic>.from(r)))
+              .toList();
+          filtered.sort((a, b) => a.queueNumber.compareTo(b.queueNumber));
+          return filtered;
+        });
   }
 
-  @override
-  Future<void> cancelQueue(String queueId) async {
-    if (queueId.startsWith('mock-')) return;
-    await supabaseClient
-        .from('queues')
-        .update({'status': 'cancelled'})
-        .eq('id', queueId);
+  Future<void> cancelTicket(String queueId) async {
+    try {
+      await _client
+          .from('queues')
+          .update({'status': 'cancelled'})
+          .eq('id', queueId);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal membatalkan antrean: ${e.message}');
+    }
   }
 }

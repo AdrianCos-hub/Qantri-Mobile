@@ -1,310 +1,285 @@
-import 'dart:async';
-import 'package:image_picker/image_picker.dart';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../../core/constants/app_constants.dart';
+import '../../../../core/errors/exceptions.dart';
+import '../../../../core/services/supabase_service.dart';
+import '../../../../core/utils/date_formatter.dart';
+import '../../../super_admin/domain/entities/pending_subscription_entity.dart';
 import '../../domain/entities/subscription_entity.dart';
 import '../models/subscription_plan_model.dart';
 
-abstract class SubscriptionRemoteDataSource {
-  Future<List<SubscriptionPlanModel>> getSubscriptionPlans();
-  Future<String> uploadPaymentProofFile({required XFile file, required String tenantId});
-  Future<void> submitPaymentProof({
-    required String tenantId,
-    required String planId,
-    required String paymentProofUrl,
-  });
-  Stream<SubscriptionEntity?> streamSubscription(String tenantId);
-  Future<void> incrementQueueUsage(String tenantId);
-  Future<void> setTrialForNewTenant(String tenantId);
-  Future<void> requestUpgrade({
-    required String tenantId,
-    required String plan,
-    required String paymentProofUrl,
-  });
-  Future<void> approveSubscription(String tenantId);
-  Future<void> rejectSubscription(String tenantId);
-}
+class SubscriptionRemoteDataSource {
+  final SupabaseClient _client;
 
-class SubscriptionRemoteDataSourceImpl implements SubscriptionRemoteDataSource {
-  final SupabaseClient supabaseClient;
+  SubscriptionRemoteDataSource({SupabaseClient? client})
+      : _client = client ?? SupabaseService.instance.client;
 
-  SubscriptionRemoteDataSourceImpl(this.supabaseClient);
-
-  // Fallback master paket SaaS sesuai PRD Qantri
-  static const List<SubscriptionPlanModel> _fallbackPlans = [
-    SubscriptionPlanModel(
-      id: 'plan-basic',
-      name: 'Basic',
-      price: 50000,
-      maxMonthlyQueues: 300,
-      maxDevices: 1,
-      hasPrinterSupport: false,
-      hasWaGateway: false,
-      description: 'Cocok untuk usaha rintisan & barbershop tunggal (Maks 300 antrean/bulan, 1 device admin).',
-    ),
-    SubscriptionPlanModel(
-      id: 'plan-standard',
-      name: 'Standard',
-      price: 100000,
-      maxMonthlyQueues: 1500,
-      maxDevices: 3,
-      hasPrinterSupport: true,
-      hasWaGateway: true,
-      description: 'Pilihan terbaik UMKM berkembang (Maks 1.500 antrean/bulan, 3 device, Booking 24/7, Printer Thermal).',
-    ),
-    SubscriptionPlanModel(
-      id: 'plan-premium',
-      name: 'Premium',
-      price: 200000,
-      maxMonthlyQueues: -1,
-      maxDevices: 99,
-      hasPrinterSupport: true,
-      hasWaGateway: true,
-      description: 'Solusi enterprise & klinik multi-cabang (Unlimited antrean & device, Multi-Outlet, laporan lengkap).',
-    ),
-  ];
-
-  // Store in-memory fallback per tenantId untuk simulasi mode preview
-  static final Map<String, SubscriptionEntity> _demoTenantSubs = {};
-  static final StreamController<void> _demoStreamController = StreamController<void>.broadcast();
-
-  static SubscriptionEntity _getOrCreateDemoSub(String tenantId) {
-    return _demoTenantSubs.putIfAbsent(
-      tenantId,
-      () => SubscriptionEntity(
-        id: 'demo-sub-$tenantId',
-        tenantId: tenantId,
-        plan: 'Standard (Trial)',
-        startsAt: DateTime.now().subtract(const Duration(days: 2)),
-        endsAt: DateTime.now().add(const Duration(days: 5)),
-        status: 'trial',
-        usedQueueCount: 42,
-      ),
-    );
-  }
-
-  @override
   Future<List<SubscriptionPlanModel>> getSubscriptionPlans() async {
     try {
-      final response = await supabaseClient
+      final rows = await _client
           .from('subscription_plans')
-          .select()
+          .select('*')
           .order('price', ascending: true);
 
-      final parsed = (response as List)
-          .map((json) => SubscriptionPlanModel.fromJson(json))
+      return (rows as List)
+          .map(
+            (e) => SubscriptionPlanModel.fromJson(
+              Map<String, dynamic>.from(e as Map),
+            ),
+          )
           .toList();
-
-      if (parsed.isEmpty) {
-        return List<SubscriptionPlanModel>.from(_fallbackPlans);
-      }
-      return parsed;
-    } catch (_) {
-      return List<SubscriptionPlanModel>.from(_fallbackPlans);
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memuat paket langganan: ${e.message}');
     }
   }
 
-  @override
-  Future<String> uploadPaymentProofFile({
-    required XFile file,
-    required String tenantId,
-  }) async {
+  Future<PlatformSettingsEntity> getPlatformSettings() async {
+    final now = DateTime.now();
     try {
-      final bytes = await file.readAsBytes();
-      final ext = file.name.contains('.') ? file.name.split('.').last : 'jpg';
-      final filePath = '$tenantId/proof_${DateTime.now().millisecondsSinceEpoch}.$ext';
+      final row = await _client
+          .from('platform_settings')
+          .select('*')
+          .eq('id', 'default')
+          .maybeSingle();
 
-      await supabaseClient.storage.from('payment_proofs').uploadBinary(
-            filePath,
-            bytes,
-            fileOptions: const FileOptions(upsert: true),
-          );
-
-      return supabaseClient.storage.from('payment_proofs').getPublicUrl(filePath);
+      if (row != null) {
+        return PlatformSettingsEntity.fromJson(row);
+      }
     } catch (_) {
-      // Fallback preview jika storage bucket belum aktif atau offline
-      return 'demo://uploaded-proof-${file.name}';
+      // Fallback ke konstanta default bila tabel platform_settings belum dimigrasi
+    }
+    return PlatformSettingsEntity(
+      id: 'default',
+      qrisMerchantName: AppConstants.qrisMerchantName,
+      qrisNmid: AppConstants.qrisNmid,
+      bankAccountInfo: AppConstants.bankAccountInfo,
+      updatedAt: now,
+    );
+  }
+
+  SubscriptionEntity _mapSubscriptionRow(
+    Map<String, dynamic> row, {
+    required String tenantId,
+    required int usedMonthlyQueues,
+  }) {
+    final now = DateTime.now();
+    final planMap = row['subscription_plans'] is Map<String, dynamic>
+        ? row['subscription_plans'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+
+    return SubscriptionEntity(
+      id: row['id']?.toString() ?? '',
+      tenantId: row['tenant_id']?.toString() ?? tenantId,
+      planId: row['plan_id']?.toString() ?? '',
+      planName: planMap['name']?.toString() ?? 'Basic',
+      planPrice: (planMap['price'] as num?)?.toDouble() ?? 50000,
+      maxMonthlyQueues: (planMap['max_monthly_queues'] as num?)?.toInt() ?? 300,
+      maxDevices: (planMap['max_devices'] as num?)?.toInt() ?? 1,
+      hasPrinterSupport: planMap['has_printer_support'] as bool? ?? false,
+      hasWaGateway: planMap['has_wa_gateway'] as bool? ?? false,
+      status: row['status']?.toString() ?? 'trial',
+      startsAt: DateTime.tryParse(row['starts_at']?.toString() ?? '') ?? now,
+      endsAt: DateTime.tryParse(row['ends_at']?.toString() ?? '') ?? now,
+      quotaResetAt: DateTime.tryParse(row['quota_reset_at']?.toString() ?? ''),
+      paymentProofUrl: row['payment_proof_url']?.toString(),
+      rejectionReason: row['rejection_reason']?.toString(),
+      notes: row['notes']?.toString(),
+      usedMonthlyQueues: usedMonthlyQueues,
+    );
+  }
+
+  Future<SubscriptionEntity?> getTenantSubscription(String tenantId) async {
+    try {
+      final rows = await _client
+          .from('tenant_subscriptions')
+          .select('*, subscription_plans(*)')
+          .eq('tenant_id', tenantId)
+          .order('created_at', ascending: false);
+
+      final list = (rows as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      if (list.isEmpty) return null;
+
+      // Utamakan baris aktif/trial yang masih berlaku untuk status kuota jika pengajuan terbaru masih pending/rejected
+      final latestRow = list.first;
+      Map<String, dynamic> effectiveRow = latestRow;
+      final latestStatus = latestRow['status']?.toString() ?? '';
+      if (latestStatus == 'pending_verification' ||
+          latestStatus == 'pending_approval' ||
+          latestStatus == 'rejected') {
+        final nowUtc = DateTime.now().toUtc();
+        for (final r in list) {
+          final st = r['status']?.toString() ?? '';
+          final ends = DateTime.tryParse(r['ends_at']?.toString() ?? '');
+          if ((st == 'active' || st == 'trial') &&
+              ends != null &&
+              ends.toUtc().isAfter(nowUtc)) {
+            effectiveRow = r;
+            break;
+          }
+        }
+      }
+
+      final now = DateTime.now();
+      final monthStart = DateTime(now.year, now.month, 1);
+      final monthStartDb = DateFormatter.formatDbDate(monthStart);
+      final quotaResetAt = DateTime.tryParse(
+        effectiveRow['quota_reset_at']?.toString() ?? '',
+      );
+
+      var queueQuery = _client
+          .from('queues')
+          .select('id')
+          .eq('tenant_id', tenantId)
+          .gte('queue_date', monthStartDb);
+
+      if (quotaResetAt != null &&
+          quotaResetAt.toUtc().isAfter(monthStart.toUtc())) {
+        queueQuery = queueQuery.gte(
+          'created_at',
+          quotaResetAt.toUtc().toIso8601String(),
+        );
+      }
+
+      final monthQueues = await queueQuery;
+      return _mapSubscriptionRow(
+        effectiveRow,
+        tenantId: tenantId,
+        usedMonthlyQueues: (monthQueues as List).length,
+      );
+    } on PostgrestException catch (e) {
+      throw ServerAppException('Gagal memuat langganan toko: ${e.message}');
     }
   }
 
-  @override
+  Future<List<SubscriptionEntity>> getSubscriptionHistory(
+    String tenantId,
+  ) async {
+    try {
+      final rows = await _client
+          .from('tenant_subscriptions')
+          .select('*, subscription_plans(*)')
+          .eq('tenant_id', tenantId)
+          .order('updated_at', ascending: false)
+          .order('created_at', ascending: false);
+
+      return (rows as List)
+          .map(
+            (e) => _mapSubscriptionRow(
+              Map<String, dynamic>.from(e as Map),
+              tenantId: tenantId,
+              usedMonthlyQueues: 0,
+            ),
+          )
+          .toList();
+    } on PostgrestException catch (e) {
+      throw ServerAppException(
+        'Gagal memuat riwayat pengajuan langganan: ${e.message}',
+      );
+    }
+  }
+
+  Future<String> _uploadProofImage({
+    required String tenantId,
+    required Uint8List imageBytes,
+    required String fileName,
+  }) async {
+    final lower = fileName.toLowerCase();
+    final ext = lower.endsWith('.png')
+        ? 'png'
+        : lower.endsWith('.webp')
+            ? 'webp'
+            : 'jpg';
+    final contentType = ext == 'png'
+        ? 'image/png'
+        : ext == 'webp'
+            ? 'image/webp'
+            : 'image/jpeg';
+    final storagePath =
+        '$tenantId/${DateTime.now().millisecondsSinceEpoch}.$ext';
+
+    // Utamakan bucket 'payment_proofs' sesuai spesifikasi, fallback ke 'payment-proofs'
+    for (final bucket in const ['payment_proofs', 'payment-proofs']) {
+      try {
+        await _client.storage.from(bucket).uploadBinary(
+              storagePath,
+              imageBytes,
+              fileOptions: FileOptions(
+                upsert: true,
+                contentType: contentType,
+              ),
+            );
+        return _client.storage.from(bucket).getPublicUrl(storagePath);
+      } catch (_) {
+        // Coba bucket fallback berikutnya
+      }
+    }
+
+    // Fallback aman ke data URI jika bucket storage belum dibuat
+    return 'data:image/$ext;base64,${base64Encode(imageBytes)}';
+  }
+
   Future<void> submitPaymentProof({
     required String tenantId,
     required String planId,
-    required String paymentProofUrl,
+    required Uint8List imageBytes,
+    required String fileName,
   }) async {
-    final now = DateTime.now();
-    final endsAt = now.add(const Duration(days: 30));
-
-    // Update demo state langsung agar UI Preview responsif seketika
-    final matchedPlan = _fallbackPlans.firstWhere(
-      (p) => p.id == planId || p.name.toLowerCase() == planId.toLowerCase(),
-      orElse: () => _fallbackPlans[1],
-    );
-    final current = _getOrCreateDemoSub(tenantId);
-    _demoTenantSubs[tenantId] = SubscriptionEntity(
-      id: current.id,
-      tenantId: tenantId,
-      plan: matchedPlan.name,
-      startsAt: now,
-      endsAt: endsAt,
-      status: 'pending_approval',
-      usedQueueCount: current.usedQueueCount,
-    );
-    _demoStreamController.add(null);
-
-    try {
-      await supabaseClient.from('tenant_subscriptions').insert({
-        'tenant_id': tenantId,
-        'plan_id': planId,
-        'status': 'pending_approval',
-        'starts_at': now.toIso8601String(),
-        'ends_at': endsAt.toIso8601String(),
-        'payment_proof_url': paymentProofUrl,
-      });
-    } catch (_) {
-      // Abaikan error jika dijalankan pada mode demo/simulasi lokal
-    }
-  }
-
-  @override
-  Stream<SubscriptionEntity?> streamSubscription(String tenantId) async* {
-    // Emit data demo awal segera agar Gatekeeper tidak memblokir saat stream loading
-    yield _getOrCreateDemoSub(tenantId);
-
-    // Cek apakah tenantId berbentuk UUID valid sebelum query stream Supabase
-    final isUuid = RegExp(
-      r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-    ).hasMatch(tenantId);
-
-    if (!isUuid) {
-      await for (final _ in _demoStreamController.stream) {
-        yield _getOrCreateDemoSub(tenantId);
-      }
-      return;
+    if (imageBytes.lengthInBytes > 5 * 1024 * 1024) {
+      throw const ValidationAppException(
+        'Ukuran gambar bukti transfer maksimal 5 MB.',
+      );
     }
 
     try {
-      await for (final maps in supabaseClient
-          .from('tenant_subscriptions')
-          .stream(primaryKey: ['id'])
-          .eq('tenant_id', tenantId)) {
-        if (maps.isEmpty) {
-          yield _getOrCreateDemoSub(tenantId);
+      final proofUrl = await _uploadProofImage(
+        tenantId: tenantId,
+        imageBytes: imageBytes,
+        fileName: fileName,
+      );
+
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      try {
+        // Buat baris pengajuan baru agar riwayat pengajuan (termasuk alasan penolakan lama) tetap tersimpan
+        await _client.from('tenant_subscriptions').insert({
+          'tenant_id': tenantId,
+          'plan_id': planId,
+          'status': 'pending_verification',
+          'starts_at': nowIso,
+          'ends_at': nowIso,
+          'payment_proof_url': proofUrl,
+          'rejection_reason': null,
+          'notes': null,
+        });
+      } on PostgrestException {
+        // Fallback update bila RLS insert belum aktif pada instans lama
+        final existing = await _client
+            .from('tenant_subscriptions')
+            .select('id')
+            .eq('tenant_id', tenantId)
+            .order('created_at', ascending: false)
+            .limit(1)
+            .maybeSingle();
+
+        if (existing != null) {
+          await _client.from('tenant_subscriptions').update({
+            'plan_id': planId,
+            'status': 'pending_verification',
+            'payment_proof_url': proofUrl,
+            'rejection_reason': null,
+            'notes': null,
+            'updated_at': nowIso,
+          }).eq('id', existing['id'].toString());
         } else {
-          yield SubscriptionEntity.fromJson(maps.first);
+          rethrow;
         }
       }
-    } catch (_) {
-      await for (final _ in _demoStreamController.stream) {
-        yield _getOrCreateDemoSub(tenantId);
-      }
+    } on PostgrestException catch (e) {
+      throw ServerAppException(
+        'Gagal mengunggah bukti pembayaran: ${e.message}',
+      );
     }
-  }
-
-  @override
-  Future<void> incrementQueueUsage(String tenantId) async {
-    final current = _getOrCreateDemoSub(tenantId);
-    _demoTenantSubs[tenantId] = SubscriptionEntity(
-      id: current.id,
-      tenantId: current.tenantId,
-      plan: current.plan,
-      startsAt: current.startsAt,
-      endsAt: current.endsAt,
-      status: current.status,
-      usedQueueCount: current.usedQueueCount + 1,
-    );
-    _demoStreamController.add(null);
-
-    try {
-      await supabaseClient.rpc('increment_queue_usage', params: {'p_tenant_id': tenantId});
-    } catch (_) {
-      // Gracefully continue if RPC is not present
-    }
-  }
-
-  @override
-  Future<void> setTrialForNewTenant(String tenantId) async {
-    final now = DateTime.now().toUtc();
-    final trialEnds = now.add(const Duration(days: 7));
-    _demoTenantSubs[tenantId] = SubscriptionEntity(
-      id: 'demo-sub-$tenantId',
-      tenantId: tenantId,
-      plan: 'Standard (Trial)',
-      startsAt: now.toLocal(),
-      endsAt: trialEnds.toLocal(),
-      status: 'trial',
-      usedQueueCount: 0,
-    );
-    _demoStreamController.add(null);
-
-    try {
-      await supabaseClient.from('tenant_subscriptions').insert({
-        'tenant_id': tenantId,
-        'plan_id': 'standard',
-        'status': 'trial',
-        'starts_at': now.toIso8601String(),
-        'ends_at': trialEnds.toIso8601String(),
-      });
-    } catch (_) {
-      // Gracefully continue in preview mode
-    }
-  }
-
-  @override
-  Future<void> requestUpgrade({
-    required String tenantId,
-    required String plan,
-    required String paymentProofUrl,
-  }) async {
-    await submitPaymentProof(
-      tenantId: tenantId,
-      planId: plan,
-      paymentProofUrl: paymentProofUrl,
-    );
-  }
-
-  @override
-  Future<void> approveSubscription(String tenantId) async {
-    final now = DateTime.now().toUtc();
-    final current = _getOrCreateDemoSub(tenantId);
-    _demoTenantSubs[tenantId] = SubscriptionEntity(
-      id: current.id,
-      tenantId: tenantId,
-      plan: current.plan,
-      startsAt: now.toLocal(),
-      endsAt: now.add(const Duration(days: 30)).toLocal(),
-      status: 'active',
-      usedQueueCount: current.usedQueueCount,
-    );
-    _demoStreamController.add(null);
-
-    try {
-      await supabaseClient.from('tenant_subscriptions').update({
-        'status': 'active',
-        'starts_at': now.toIso8601String(),
-        'ends_at': now.add(const Duration(days: 30)).toIso8601String(),
-      }).eq('tenant_id', tenantId);
-    } catch (_) {}
-  }
-
-  @override
-  Future<void> rejectSubscription(String tenantId) async {
-    final current = _getOrCreateDemoSub(tenantId);
-    _demoTenantSubs[tenantId] = SubscriptionEntity(
-      id: current.id,
-      tenantId: tenantId,
-      plan: current.plan,
-      startsAt: current.startsAt,
-      endsAt: current.endsAt,
-      status: 'expired',
-      usedQueueCount: current.usedQueueCount,
-    );
-    _demoStreamController.add(null);
-
-    try {
-      await supabaseClient.from('tenant_subscriptions').update({
-        'status': 'expired',
-      }).eq('tenant_id', tenantId);
-    } catch (_) {}
   }
 }

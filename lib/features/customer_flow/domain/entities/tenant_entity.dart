@@ -1,33 +1,3 @@
-class OperatingHourEntity {
-  final int dayOfWeek; // 1 = Monday, 7 = Sunday
-  final String openTime;
-  final String closeTime;
-  final String cutoffTime;
-  final bool isClosed;
-
-  const OperatingHourEntity({
-    required this.dayOfWeek,
-    required this.openTime,
-    required this.closeTime,
-    required this.cutoffTime,
-    required this.isClosed,
-  });
-
-  /// Cek apakah saat ini toko sedang buka dan belum melewati waktu cutoff antrean live
-  bool isLiveQueueOpenNow() {
-    if (isClosed) return false;
-    final now = DateTime.now();
-    // Parse HH:mm:ss
-    final openParts = openTime.split(':').map(int.parse).toList();
-    final cutoffParts = cutoffTime.split(':').map(int.parse).toList();
-
-    final openDateTime = DateTime(now.year, now.month, now.day, openParts[0], openParts[1]);
-    final cutoffDateTime = DateTime(now.year, now.month, now.day, cutoffParts[0], cutoffParts[1]);
-
-    return now.isAfter(openDateTime) && now.isBefore(cutoffDateTime);
-  }
-}
-
 class ServiceEntity {
   final String id;
   final String tenantId;
@@ -46,6 +16,26 @@ class ServiceEntity {
   });
 }
 
+class OperatingHourEntity {
+  final String id;
+  final String tenantId;
+  final int dayOfWeek;
+  final String openTime;
+  final String closeTime;
+  final String cutoffTime;
+  final bool isClosed;
+
+  const OperatingHourEntity({
+    required this.id,
+    required this.tenantId,
+    required this.dayOfWeek,
+    required this.openTime,
+    required this.closeTime,
+    required this.cutoffTime,
+    required this.isClosed,
+  });
+}
+
 class TenantEntity {
   final String id;
   final String name;
@@ -55,8 +45,13 @@ class TenantEntity {
   final String? phone;
   final String? address;
   final bool isActive;
-  final List<OperatingHourEntity> operatingHours;
   final List<ServiceEntity> services;
+  final List<OperatingHourEntity> operatingHours;
+  final String? subscriptionStatus;
+  final String? subscriptionPlanName;
+  final DateTime? subscriptionEndsAt;
+  final int? maxMonthlyQueues;
+  final int usedMonthlyQueues;
 
   const TenantEntity({
     required this.id,
@@ -66,25 +61,39 @@ class TenantEntity {
     this.logoUrl,
     this.phone,
     this.address,
-    required this.isActive,
-    this.operatingHours = const [],
+    this.isActive = true,
     this.services = const [],
+    this.operatingHours = const [],
+    this.subscriptionStatus,
+    this.subscriptionPlanName,
+    this.subscriptionEndsAt,
+    this.maxMonthlyQueues,
+    this.usedMonthlyQueues = 0,
   });
 
-  /// Cek jam operasional hari ini (1 = Senin, 7 = Minggu)
-  OperatingHourEntity? get todayOperatingHour {
-    final currentDay = DateTime.now().weekday;
-    try {
-      return operatingHours.firstWhere((h) => h.dayOfWeek == currentDay);
-    } catch (_) {
-      return null;
-    }
+  bool get hasActiveSubscription {
+    if (subscriptionStatus == null || subscriptionEndsAt == null) return true;
+    final activeStatus = subscriptionStatus == 'active' ||
+        subscriptionStatus == 'trial';
+    return activeStatus && subscriptionEndsAt!.isAfter(DateTime.now());
   }
 
-  bool get isOpenForLiveQueue {
-    final todayHour = todayOperatingHour;
-    if (todayHour == null) return false;
-    return todayHour.isLiveQueueOpenNow();
+  bool get hasMonthlyQuotaRemaining {
+    if (maxMonthlyQueues == null || maxMonthlyQueues! <= 0) return true;
+    return usedMonthlyQueues < maxMonthlyQueues!;
+  }
+
+  bool get canBookFutureSchedule {
+    final p = (subscriptionPlanName ?? '').toLowerCase();
+    return hasActiveSubscription &&
+        (p.contains('standard') || p.contains('premium'));
+  }
+
+  OperatingHourEntity? get todayOperatingHour {
+    final today = DateTime.now().weekday;
+    for (final h in operatingHours) {
+      if (h.dayOfWeek == today) return h;
+    }
+    return null;
   }
 }
-
